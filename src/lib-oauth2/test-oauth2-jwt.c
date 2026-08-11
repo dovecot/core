@@ -676,6 +676,57 @@ static void test_jwt_unsupported_alg(void)
 	test_end();
 }
 
+/* A non-object JWT header or body is rejected without aborting. */
+static void test_jwt_non_object_header_body(void)
+{
+	static const char *const non_object_roots[] = {
+		"null", "true", "123", "\"frop\"", "[]", "[1,2,3]",
+	};
+
+	test_begin("JWT non-object header/body");
+
+	/* non-object header */
+	for (size_t i = 0; i < N_ELEMENTS(non_object_roots); i++) T_BEGIN {
+		buffer_t *tokenbuf = t_buffer_create(64);
+		struct oauth2_request req;
+		const char *error = NULL;
+		bool is_jwt;
+
+		base64url_encode_str(non_object_roots[i], tokenbuf);
+		buffer_append(tokenbuf, ".", 1);
+		base64url_encode_str("{\"sub\":\"testuser\"}", tokenbuf);
+		buffer_append(tokenbuf, ".", 1);
+
+		test_assert_idx(parse_jwt_token(&req, str_c(tokenbuf), &is_jwt,
+						&error) != 0, i);
+		test_assert_idx(is_jwt == FALSE, i);
+		test_assert_strcmp_idx(error, "Cannot find 'alg' field", i);
+	} T_END;
+
+	/* well-formed header, non-object body */
+	for (size_t i = 0; i < N_ELEMENTS(non_object_roots); i++) T_BEGIN {
+		buffer_t *tokenbuf = t_buffer_create(64);
+		struct oauth2_request req;
+		const char *error = NULL;
+		bool is_jwt;
+
+		base64url_encode_str("{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
+				    tokenbuf);
+		buffer_append(tokenbuf, ".", 1);
+		base64url_encode_str(non_object_roots[i], tokenbuf);
+		buffer_append(tokenbuf, ".", 1);
+
+		test_assert_idx(parse_jwt_token(&req, str_c(tokenbuf), &is_jwt,
+						&error) != 0, i);
+		/* the header parsed fine and had 'alg', so by this point the
+		   token is already committed to being treated as a JWT */
+		test_assert_idx(is_jwt == TRUE, i);
+		test_assert_strcmp_idx(error, "Missing 'sub' field", i);
+	} T_END;
+
+	test_end();
+}
+
 static void test_jwt_bad_valid_token(void)
 {
 	test_begin("JWT bad token tests");
@@ -1620,6 +1671,7 @@ int main(void)
 		test_jwt_bad_valid_token,
 		test_jwt_broken_token,
 		test_jwt_unsupported_alg,
+		test_jwt_non_object_header_body,
 		test_jwt_dates,
 		test_jwt_key_files,
 		test_jwt_kid_escape,
