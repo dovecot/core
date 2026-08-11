@@ -465,7 +465,13 @@ static int request_json_parse_param_value(struct client_request_http *req)
 	}
 
 	/* expects just a value */
-	value = json_node_get_str(&jnode);
+	if (!json_node_try_get_str(&jnode, &value)) {
+		http_server_request_fail_text(http_sreq,
+			400, "Bad Request",
+			"Parameter `%s' must be a scalar value",
+			req->cmd_param->name);
+		return -1;
+	}
 	req->cmd_param->value_set = TRUE;
 	switch(req->cmd_param->type) {
 	case CMD_PARAM_BOOL:
