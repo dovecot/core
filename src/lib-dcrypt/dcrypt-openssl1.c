@@ -1776,23 +1776,23 @@ static bool load_jwk_curve_key(EVP_PKEY **key_r, bool want_private_key,
 	const struct json_tree_node *node;
 
 	if ((node = json_tree_node_get_member(root, "crv")) == NULL ||
-	    (crv = json_tree_node_get_str(node)) == NULL) {
+	    !json_tree_node_try_get_str(node, &crv)) {
 		*error_r = "Missing crv parameter";
 		return FALSE;
 	}
 
 	if ((node = json_tree_node_get_member(root, "x")) == NULL ||
-	    (x = json_tree_node_get_str(node)) == NULL) {
+	    !json_tree_node_try_get_str(node, &x)) {
 		*error_r = "Missing x parameter";
 		return FALSE;
 	}
 
 	if ((node = json_tree_node_get_member(root, "y")) != NULL)
-		y = json_tree_node_get_str(node);
+		(void)json_tree_node_try_get_str(node, &y);
 
 	if (want_private_key) {
 		if ((node = json_tree_node_get_member(root, "d")) == NULL ||
-		    (d = json_tree_node_get_str(node)) == NULL) {
+		    !json_tree_node_try_get_str(node, &d)) {
 			*error_r = "Missing d parameter";
 			return FALSE;
 		}
@@ -1988,38 +1988,38 @@ static bool load_jwk_rsa_key(EVP_PKEY **key_r, bool want_private_key,
 
 	/* n and e must be present */
 	if ((node = json_tree_node_get_member(root, "n")) == NULL ||
-	    (n = json_tree_node_get_str(node)) == NULL) {
+	    !json_tree_node_try_get_str(node, &n)) {
 		*error_r = "Missing n parameter";
 		return FALSE;
 	}
 
 	if ((node = json_tree_node_get_member(root, "e")) == NULL ||
-	    (e = json_tree_node_get_str(node)) == NULL) {
+	    !json_tree_node_try_get_str(node, &e)) {
 		*error_r = "Missing e parameter";
 		return FALSE;
 	}
 
 	if (want_private_key) {
 		if ((node = json_tree_node_get_member(root, "d")) == NULL ||
-		    (d = json_tree_node_get_str(node)) == NULL) {
+		    !json_tree_node_try_get_str(node, &d)) {
 			*error_r = "Missing d parameter";
 			return FALSE;
 		}
 		if ((node = json_tree_node_get_member(root, "p")) != NULL)
-			p = json_tree_node_get_str(node);
+			(void)json_tree_node_try_get_str(node, &p);
 		if ((node = json_tree_node_get_member(root, "q")) != NULL)
-			q = json_tree_node_get_str(node);
+			(void)json_tree_node_try_get_str(node, &q);
 		if ((p != NULL && q == NULL) || (p == NULL && q != NULL)) {
 			*error_r = "p and q have to be both present";
 			return FALSE;
 		}
 
 	        if ((node = json_tree_node_get_member(root, "dp")) != NULL)
-			dp = json_tree_node_get_str(node);
+			(void)json_tree_node_try_get_str(node, &dp);
 	        if ((node = json_tree_node_get_member(root, "dq")) != NULL)
-			dq = json_tree_node_get_str(node);
+			(void)json_tree_node_try_get_str(node, &dq);
 	        if ((node = json_tree_node_get_member(root, "qi")) != NULL)
-			qi = json_tree_node_get_str(node);
+			(void)json_tree_node_try_get_str(node, &qi);
 		if ((dq != NULL || dp != NULL || qi != NULL) &&
 		    (dp == NULL || dq == NULL || qi == NULL)) {
 			*error_r = "dp, dq, and qi must be present together";
@@ -2203,9 +2203,7 @@ dcrypt_openssl_load_private_key_jwk(struct dcrypt_private_key **key_r,
 		return FALSE;
 	}
 
-	kty = json_tree_node_get_str(node);
-
-	if (kty == NULL) {
+	if (!json_tree_node_try_get_str(node, &kty)) {
 		error = "Missing key type";
 		ret = FALSE;
 	} else if (strcmp(kty, "EC") == 0 || strcmp(kty, "OKP") == 0) {
@@ -2243,13 +2241,17 @@ dcrypt_openssl_load_private_key_jwk(struct dcrypt_private_key **key_r,
 		(*key_r)->ref++;
 		/* check if kid is present */
 		if ((node = json_tree_node_get_member(root, "kid")) != NULL) {
-			(*key_r)->key_id = i_strdup_empty(
-				json_tree_node_get_str(node));
+			const char *kid;
+
+			if (json_tree_node_try_get_str(node, &kid))
+				(*key_r)->key_id = i_strdup_empty(kid);
 		}
 		/* check if use is present */
 		if ((node = json_tree_node_get_member(root, "use")) != NULL) {
-			(*key_r)->usage = jwk_use_to_key_usage(
-				json_tree_node_get_str(node));
+			const char *use;
+
+			if (json_tree_node_try_get_str(node, &use))
+				(*key_r)->usage = jwk_use_to_key_usage(use);
 		}
 	}
 
@@ -2289,9 +2291,7 @@ dcrypt_openssl_load_public_key_jwk(struct dcrypt_public_key **key_r,
 		return FALSE;
 	}
 
-	kty = json_tree_node_get_str(node);
-
-	if (kty == NULL) {
+	if (!json_tree_node_try_get_str(node, &kty)) {
 		error = "Missing key type";
 		ret = FALSE;
 	} else if (strcmp(kty, "EC") == 0 || strcmp(kty, "OKP") == 0) {
@@ -2314,13 +2314,17 @@ dcrypt_openssl_load_public_key_jwk(struct dcrypt_public_key **key_r,
 		(*key_r)->ref++;
 		/* check if kid is present */
 		if ((node = json_tree_node_get_member(root, "kid")) != NULL) {
-			(*key_r)->key_id = i_strdup_empty(
-				json_tree_node_get_str(node));
+			const char *kid;
+
+			if (json_tree_node_try_get_str(node, &kid))
+				(*key_r)->key_id = i_strdup_empty(kid);
 		}
 		/* check if use is present */
 		if ((node = json_tree_node_get_member(root, "use")) != NULL) {
-			(*key_r)->usage = jwk_use_to_key_usage(
-				json_tree_node_get_str(node));
+			const char *use;
+
+			if (json_tree_node_try_get_str(node, &use))
+				(*key_r)->usage = jwk_use_to_key_usage(use);
 		}
 	}
 
@@ -3328,7 +3332,7 @@ dcrypt_openssl_key_string_get_info(
 		/* determine key type */
 		root = json_tree_get_root(tree);
 		if ((node = json_tree_node_get_member(root, "kty")) == NULL ||
-		    (value = json_tree_node_get_str(node)) == NULL) {
+		    !json_tree_node_try_get_str(node, &value)) {
 			json_tree_unref(&tree);
 			*error_r = "Invalid JWK key: Missing kty parameter";
 			return FALSE;
