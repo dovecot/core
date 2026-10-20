@@ -501,6 +501,17 @@ imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 		imapc_mailbox_run_nofetch(ctx->src_mbox);
 }
 
+static void imapc_copy_request_free(struct imapc_copy_request **_request)
+{
+	struct imapc_copy_request *request = *_request;
+
+	i_assert(request != NULL);
+	*_request = NULL;
+	if (request->uidset_builder != NULL)
+		seqset_builder_deinit(&request->uidset_builder);
+	i_free(request);
+}
+
 static void imapc_copy_bulk_ctx_deinit(struct imapc_save_context *ctx)
 {
 	/* Clean up the pending copy and the context attached to it */
@@ -523,10 +534,8 @@ void imapc_transaction_save_rollback(struct mail_save_context *_ctx)
 	       i_assert(ctx->finished || ctx->src_mbox != NULL);
 	       /* Clean up the pending copy and the context attached to it */
 	       if (ctx->src_mbox != NULL) {
-		       if (ctx->src_mbox->pending_copy_request != NULL) {
-			       seqset_builder_deinit(&ctx->src_mbox->pending_copy_request->uidset_builder);
-			       i_free(ctx->src_mbox->pending_copy_request);
-		       }
+		       if (ctx->src_mbox->pending_copy_request != NULL)
+			       imapc_copy_request_free(&ctx->src_mbox->pending_copy_request);
 		       imapc_copy_bulk_ctx_deinit(ctx);
 		       imapc_client_stop(ctx->src_mbox->storage->client->client);
 	       }
@@ -682,8 +691,7 @@ static void imapc_copy_bulk_callback(const struct imapc_command_reply *reply,
 		imapc_copy_set_error(ctx, reply);
 	}
 
-	ctx->src_mbox->pending_copy_request = NULL;
-	i_free(request);
+	imapc_copy_request_free(&mbox->pending_copy_request);
 	imapc_client_stop(mbox->storage->client->client);
 }
 
