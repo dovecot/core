@@ -550,7 +550,7 @@ void imapc_transaction_save_rollback(struct mail_save_context *_ctx)
 
 static bool imapc_save_copyuid(struct imapc_save_context *ctx,
 			       const struct imapc_command_reply *reply,
-			       uint32_t *uid_r)
+			       uint32_t *uid_r, unsigned int *uid_count_r)
 {
 	ARRAY_TYPE(seq_range) dest_uidset, source_uidset;
 	struct seq_range_iter iter;
@@ -558,6 +558,7 @@ static bool imapc_save_copyuid(struct imapc_save_context *ctx,
 	uint32_t uid_validity;
 
 	*uid_r = 0;
+	*uid_count_r = 0;
 
 	/* <uidvalidity> <source uid-set> <dest uid-set> */
 	args = t_strsplit(reply->resp_text_value, " ");
@@ -583,6 +584,7 @@ static bool imapc_save_copyuid(struct imapc_save_context *ctx,
 		i_array_init(&ctx->dest_saved_uids, 8);
 
 	seq_range_array_merge(&ctx->dest_saved_uids, &dest_uidset);
+	*uid_count_r = seq_range_count(&dest_uidset);
 
 	seq_range_array_iter_init(&iter, &dest_uidset);
 	(void)seq_range_array_iter_nth(&iter, 0, uid_r);
@@ -608,12 +610,13 @@ imapc_copy_simple_callback(const struct imapc_command_reply *reply,
 			   void *context)
 {
 	struct imapc_save_cmd_context *ctx = context;
+	unsigned int uid_count;
 	uint32_t uid = 0;
 
 	if (reply->state == IMAPC_COMMAND_STATE_OK) {
 		if (reply->resp_text_key != NULL &&
 		    strcasecmp(reply->resp_text_key, "COPYUID") == 0)
-			imapc_save_copyuid(ctx->ctx, reply, &uid);
+			imapc_save_copyuid(ctx->ctx, reply, &uid, &uid_count);
 		imapc_save_add_to_index(ctx->ctx, uid);
 		ctx->ret = 0;
 	} else if (reply->state == IMAPC_COMMAND_STATE_NO) {
@@ -654,7 +657,7 @@ static void imapc_copy_bulk_callback(const struct imapc_command_reply *reply,
 	struct imapc_copy_request *request = context;
 	struct imapc_save_context *ctx = request->sctx;
 	struct imapc_mailbox *mbox = ctx->src_mbox;
-	unsigned int uid;
+	unsigned int uid, uid_count;
 
 	i_assert(mbox != NULL);
 	i_assert(request == mbox->pending_copy_request);
@@ -666,13 +669,13 @@ static void imapc_copy_bulk_callback(const struct imapc_command_reply *reply,
 		   copied from the reply so that rollback can expunge
 		   them */
 		if (null_strcasecmp(reply->resp_text_key, "COPYUID") == 0) {
-			(void)imapc_save_copyuid(ctx, reply, &uid);
+			(void)imapc_save_copyuid(ctx, reply, &uid, &uid_count);
 			imapc_transaction_save_rollback(&ctx->ctx);
 		}
 	} else if (reply->state == IMAPC_COMMAND_STATE_OK) {
 		if (reply->resp_text_key != NULL &&
 		   strcasecmp(reply->resp_text_key, "COPYUID") == 0 &&
-		   imapc_save_copyuid(ctx, reply, &uid)) {
+		   imapc_save_copyuid(ctx, reply, &uid, &uid_count)) {
 			ctx->finished = TRUE;
 		}
 	} else {
