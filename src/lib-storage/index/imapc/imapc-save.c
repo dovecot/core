@@ -687,7 +687,22 @@ static void imapc_copy_bulk_callback(const struct imapc_command_reply *reply,
 		if (reply->resp_text_key != NULL &&
 		   strcasecmp(reply->resp_text_key, "COPYUID") == 0 &&
 		   imapc_save_copyuid(ctx, reply, &uid, &uid_count)) {
-			ctx->finished = TRUE;
+			if (uid_count == seq_range_count(&request->uids))
+				ctx->finished = TRUE;
+			else {
+				/* UID COPY silently skips UIDs that were
+				   expunged in the remote server before we
+				   saw the EXPUNGE. imapc_mail_copy_bulk_flush()
+				   should normally prevent this, except with
+				   imapc_features=no-msn-updates. The copied
+				   mails are expunged by the rollback, which
+				   requires the "t" and "e" rights in the
+				   remote mailbox. */
+				ctx->failed = TRUE;
+				mail_storage_set_error(ctx->mbox->box.storage,
+					MAIL_ERROR_EXPUNGED,
+					"Some of the requested messages no longer exist.");
+			}
 		}
 	} else {
 		imapc_copy_set_error(ctx, reply);
