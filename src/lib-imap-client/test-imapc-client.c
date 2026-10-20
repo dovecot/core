@@ -13,6 +13,7 @@
 #include "test-dir.h"
 #include "test-subprocess.h"
 #include "imapc-client-private.h"
+#include "imapc-connection.h"
 #include "settings.h"
 
 #include <stdio.h>
@@ -1103,6 +1104,154 @@ static void test_imapc_reconnect_mailbox(void)
 }
 
 /*
+ * imapc_client_mailbox_wait_commands()
+ */
+
+static unsigned int test_expunge_count;
+
+static void
+test_imapc_wait_commands_untagged(const struct imapc_untagged_reply *reply,
+				  void *context ATTR_UNUSED)
+{
+	if (strcasecmp(reply->name, "EXPUNGE") == 0)
+		test_expunge_count++;
+}
+
+static void test_imapc_wait_commands_client(void)
+{
+	struct imapc_command *cmd;
+	struct imapc_client_mailbox *box;
+
+	test_expunge_count = 0;
+	imapc_client_register_untagged(imapc_client,
+				       test_imapc_wait_commands_untagged, NULL);
+
+	/* login to server */
+	imapc_client_set_login_callback(imapc_client,
+					imapc_login_callback, NULL);
+	imapc_client_login(imapc_client);
+	imapc_client_run(imapc_client);
+	test_assert(imapc_login_last_reply == IMAPC_COMMAND_STATE_OK);
+
+	/* select a mailbox */
+	box = imapc_client_mailbox_open(imapc_client, NULL, NULL);
+	cmd = imapc_client_mailbox_cmd(box, imapc_command_callback, NULL);
+	imapc_command_set_flags(cmd, IMAPC_COMMAND_FLAG_SELECT);
+	imapc_command_send(cmd, "SELECT");
+	imapc_client_run(imapc_client);
+	test_assert(test_imapc_cmd_last_reply_expect(IMAPC_COMMAND_STATE_OK));
+
+	/* nothing pending - returns immediately */
+	imapc_client_mailbox_wait_commands(box);
+
+	/* IDLE is ended, and the EXPUNGE sent after DONE is seen */
+	imapc_connection_idle(box->conn);
+	imapc_client_mailbox_wait_commands(box);
+	test_assert(test_expunge_count == 1);
+
+	/* wait for a pending command */
+	cmd = imapc_client_mailbox_cmd(box, imapc_command_callback, NULL);
+	imapc_command_send(cmd, "NOOP");
+	imapc_client_mailbox_wait_commands(box);
+	test_assert(test_expunge_count == 2);
+	test_assert(test_imapc_cmd_last_reply_pop() == IMAPC_COMMAND_STATE_OK);
+
+	imapc_client_mailbox_close(&box);
+}
+
+static void test_imapc_wait_commands_server(void)
+{
+	test_server_wait_connection(&server, FALSE);
+	o_stream_nsend_str(server.output,
+			   "* OK [CAPABILITY IMAP4rev1 IDLE] ready\r\n");
+	test_assert(test_imapc_server_expect(
+		"1 LOGIN \"testuser\" \"testpass\""));
+	o_stream_nsend_str(server.output, "1 OK \r\n");
+
+	test_assert(test_imapc_server_expect("2 SELECT"));
+	o_stream_nsend_str(server.output, "* 3 EXISTS\r\n2 OK \r\n");
+
+	test_assert(test_imapc_server_expect("3 IDLE"));
+	o_stream_nsend_str(server.output, "+ idling\r\n");
+	test_assert(test_imapc_server_expect("DONE"));
+	o_stream_nsend_str(server.output, "* 3 EXPUNGE\r\n3 OK \r\n");
+
+	test_assert(test_imapc_server_expect("4 NOOP"));
+	o_stream_nsend_str(server.output, "* 2 EXPUNGE\r\n4 OK \r\n");
+
+	test_assert(test_imapc_server_expect("5 LOGOUT"));
+	o_stream_nsend_str(server.output, "5 OK \r\n");
+
+	test_assert(i_stream_read_next_line(server.input) == NULL);
+}
+
+static void test_imapc_wait_commands(void)
+{
+	test_begin("imapc_client_mailbox_wait_commands()");
+	test_run_client_server(test_imapc_wait_commands_client,
+			       test_imapc_wait_commands_server,
+			       NULL, FALSE);
+	test_end();
+}
+
+static void test_imapc_wait_commands_disconnect_client(void)
+{
+	struct imapc_command *cmd;
+	struct imapc_client_mailbox *box;
+
+	/* login to server */
+	imapc_client_set_login_callback(imapc_client,
+					imapc_login_callback, NULL);
+	imapc_client_login(imapc_client);
+	imapc_client_run(imapc_client);
+	test_assert(imapc_login_last_reply == IMAPC_COMMAND_STATE_OK);
+
+	/* select a mailbox */
+	box = imapc_client_mailbox_open(imapc_client, NULL, NULL);
+	cmd = imapc_client_mailbox_cmd(box, imapc_command_callback, NULL);
+	imapc_command_set_flags(cmd, IMAPC_COMMAND_FLAG_SELECT);
+	imapc_command_send(cmd, "SELECT");
+	imapc_client_run(imapc_client);
+	test_assert(test_imapc_cmd_last_reply_expect(IMAPC_COMMAND_STATE_OK));
+
+	/* the wait ends when the server disconnects after DONE */
+	imapc_connection_idle(box->conn);
+	test_expect_error_string("Server disconnected unexpectedly");
+	imapc_client_mailbox_wait_commands(box);
+	test_expect_no_more_errors();
+	test_assert(!imapc_client_mailbox_is_opened(box));
+
+	imapc_client_mailbox_close(&box);
+}
+
+static void test_imapc_wait_commands_disconnect_server(void)
+{
+	test_server_wait_connection(&server, FALSE);
+	o_stream_nsend_str(server.output,
+			   "* OK [CAPABILITY IMAP4rev1 IDLE] ready\r\n");
+	test_assert(test_imapc_server_expect(
+		"1 LOGIN \"testuser\" \"testpass\""));
+	o_stream_nsend_str(server.output, "1 OK \r\n");
+
+	test_assert(test_imapc_server_expect("2 SELECT"));
+	o_stream_nsend_str(server.output, "* 3 EXISTS\r\n2 OK \r\n");
+
+	test_assert(test_imapc_server_expect("3 IDLE"));
+	o_stream_nsend_str(server.output, "+ idling\r\n");
+	test_assert(test_imapc_server_expect("DONE"));
+	test_server_disconnect(&server);
+}
+
+static void test_imapc_wait_commands_disconnect(void)
+{
+	test_begin("imapc_client_mailbox_wait_commands() disconnect");
+	test_run_client_server(test_imapc_wait_commands_disconnect_client,
+			       test_imapc_wait_commands_disconnect_server,
+			       NULL, FALSE);
+	test_end();
+}
+
+/*
  * imapc_client_get_capabilities()
  */
 
@@ -1301,6 +1450,8 @@ int main(int argc ATTR_UNUSED, char *argv[])
 		test_imapc_reconnect_resend_commands,
 		test_imapc_reconnect_resend_commands_failed,
 		test_imapc_reconnect_mailbox,
+		test_imapc_wait_commands,
+		test_imapc_wait_commands_disconnect,
 		test_imapc_client_get_capabilities,
 		test_imapc_client_get_capabilities_reconnected,
 		test_imapc_client_get_capabilities_disconnected,

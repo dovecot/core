@@ -60,6 +60,11 @@ struct imapc_client_mailbox *
 imapc_connection_get_mailbox(struct imapc_connection *conn);
 
 void imapc_connection_idle(struct imapc_connection *conn);
+bool imapc_connection_has_pending_commands(struct imapc_connection *conn);
+/* End IDLE and stop the client's ioloop once there are no more pending
+   commands. */
+void imapc_connection_wait_commands_start(struct imapc_connection *conn);
+void imapc_connection_wait_commands_end(struct imapc_connection *conn);
 struct event *imapc_connection_get_event(struct imapc_connection *conn);
 const char *
 imapc_connection_get_selected_mailbox_name(struct imapc_connection *conn);

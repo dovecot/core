@@ -171,6 +171,10 @@ struct imapc_msgmap *
 imapc_client_mailbox_get_msgmap(struct imapc_client_mailbox *box);
 
 void imapc_client_mailbox_idle(struct imapc_client_mailbox *box);
+/* End IDLE and wait until all the commands sent to the server have finished.
+   Afterwards all the untagged replies (e.g. EXPUNGEs) that the server sent
+   before the next command have been processed. */
+void imapc_client_mailbox_wait_commands(struct imapc_client_mailbox *box);
 bool imapc_client_mailbox_is_opened(struct imapc_client_mailbox *box);
 
 const char *imapc_client_get_host(struct imapc_client *client);

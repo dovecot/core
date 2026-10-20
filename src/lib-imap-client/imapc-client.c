@@ -578,6 +578,18 @@ void imapc_client_mailbox_idle(struct imapc_client_mailbox *box)
 	box->reconnect_ok = TRUE;
 }
 
+void imapc_client_mailbox_wait_commands(struct imapc_client_mailbox *box)
+{
+	/* don't let a delayed IDLE start while waiting */
+	timeout_remove(&box->to_send_idle);
+	while (imapc_client_mailbox_is_opened(box) &&
+	       imapc_connection_has_pending_commands(box->conn)) {
+		imapc_connection_wait_commands_start(box->conn);
+		imapc_client_run(box->client);
+	}
+	imapc_connection_wait_commands_end(box->conn);
+}
+
 bool imapc_client_mailbox_is_opened(struct imapc_client_mailbox *box)
 {
 	struct imapc_client_mailbox *selected_box;

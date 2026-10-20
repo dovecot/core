@@ -159,6 +159,7 @@ struct imapc_connection {
 	bool idling:1;
 	bool idle_stopping:1;
 	bool idle_plus_waiting:1;
+	bool stop_on_commands_finished:1;
 	bool imap4rev2_enabled:1;
 	bool select_waiting_reply:1;
 	/* The name of the folder if in SELECTED state. select_box may be NULL
@@ -341,6 +342,16 @@ imapc_connection_abort_commands_array(ARRAY_TYPE(imapc_command) *cmd_array,
 	}
 }
 
+static void
+imapc_connection_commands_finished_check(struct imapc_connection *conn)
+{
+	if (conn->stop_on_commands_finished &&
+	    !imapc_connection_has_pending_commands(conn)) {
+		conn->stop_on_commands_finished = FALSE;
+		imapc_client_stop(conn->client);
+	}
+}
+
 void imapc_connection_abort_commands(struct imapc_connection *conn,
 				     struct imapc_client_mailbox *only_box,
 				     bool keep_retriable)
@@ -387,6 +398,7 @@ void imapc_connection_abort_commands(struct imapc_connection *conn,
 	}
 	if (array_count(&conn->cmd_wait_list) == 0)
 		timeout_remove(&conn->to);
+	imapc_connection_commands_finished_check(conn);
 }
 
 static void
@@ -1655,6 +1667,7 @@ static int imapc_connection_input_tagged(struct imapc_connection *conn)
 	imapc_connection_input_reset(conn);
 	imapc_command_reply_free(cmd, &reply);
 	imapc_command_send_more(conn);
+	imapc_connection_commands_finished_check(conn);
 	return 1;
 }
 
@@ -2692,6 +2705,23 @@ void imapc_connection_idle(struct imapc_connection *conn)
 	cmd = imapc_connection_cmd(conn, imapc_connection_idle_callback, conn);
 	cmd->idle = TRUE;
 	imapc_command_send(cmd, "IDLE");
+}
+
+bool imapc_connection_has_pending_commands(struct imapc_connection *conn)
+{
+	return array_count(&conn->cmd_send_queue) > 0 ||
+		array_count(&conn->cmd_wait_list) > 0;
+}
+
+void imapc_connection_wait_commands_start(struct imapc_connection *conn)
+{
+	imapc_connection_send_idle_done(conn);
+	conn->stop_on_commands_finished = TRUE;
+}
+
+void imapc_connection_wait_commands_end(struct imapc_connection *conn)
+{
+	conn->stop_on_commands_finished = FALSE;
 }
 
 struct event *imapc_connection_get_event(struct imapc_connection *conn)
