@@ -2696,8 +2696,7 @@ void imapc_connection_idle(struct imapc_connection *conn)
 {
 	struct imapc_command *cmd;
 
-	if (array_count(&conn->cmd_send_queue) != 0 ||
-	    array_count(&conn->cmd_wait_list) != 0 ||
+	if (imapc_connection_has_pending_commands(conn) ||
 	    conn->idling || conn->idle_plus_waiting ||
 	    (conn->capabilities & IMAPC_CAPABILITY_IDLE) == 0)
 		return;
