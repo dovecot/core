@@ -509,6 +509,7 @@ static void imapc_copy_request_free(struct imapc_copy_request **_request)
 	*_request = NULL;
 	if (request->uidset_builder != NULL)
 		seqset_builder_deinit(&request->uidset_builder);
+	array_free(&request->uids);
 	i_free(request);
 }
 
@@ -727,8 +728,11 @@ imapc_mail_copy_bulk_try_merge(struct imapc_mailbox *mbox, uint32_t uid,
 		/* Not the same mailbox merging not possible */
 		return FALSE;
 	}
-	return seqset_builder_try_add(mbox->pending_copy_request->uidset_builder,
-				      IMAPC_SERVER_CMDLINE_MAX_LEN, uid);
+	if (!seqset_builder_try_add(mbox->pending_copy_request->uidset_builder,
+				    IMAPC_SERVER_CMDLINE_MAX_LEN, uid))
+		return FALSE;
+	seq_range_array_add(&mbox->pending_copy_request->uids, uid);
+	return TRUE;
 }
 
 static void
@@ -753,6 +757,8 @@ imapc_mail_copy_bulk_delayed_send_or_merge(struct imapc_save_context *ctx,
 			seqset_builder_init(mbox->pending_copy_cmd);
 		seqset_builder_add(mbox->pending_copy_request->uidset_builder,
 				   uid);
+		i_array_init(&mbox->pending_copy_request->uids, 8);
+		seq_range_array_add(&mbox->pending_copy_request->uids, uid);
 		mbox->copy_dest_box = i_strdup(box);
 	} else {
 		i_assert(mbox->pending_copy_request->sctx == ctx);

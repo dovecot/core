@@ -131,6 +131,8 @@ struct imapc_untagged_fetch_ctx {
 struct imapc_copy_request {
 	struct imapc_save_context *sctx;
 	struct seqset_builder *uidset_builder;
+	/* UIDs added to uidset_builder */
+	ARRAY_TYPE(seq_range) uids;
 };
 
 struct imapc_mailbox {
