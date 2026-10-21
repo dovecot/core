@@ -464,12 +464,12 @@ imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 	unsigned int i = 0;
 	uint32_t uid;
 
-	if (!array_not_empty(&ctx->src_mbox->copy_rollback_expunge_uids))
+	if (!array_not_empty(&ctx->dest_saved_uids))
 		return;
 
 	uids_str = t_str_new(128);
 	seqset_builder = seqset_builder_init(uids_str);
-	seq_range_array_iter_init(&iter, &ctx->src_mbox->copy_rollback_expunge_uids);
+	seq_range_array_iter_init(&iter, &ctx->dest_saved_uids);
 
 	/* Iterate over all uids that must be rolled back */
 	while (seq_range_array_iter_nth(&iter, i++, &uid)) {
@@ -546,7 +546,6 @@ void imapc_transaction_save_rollback(struct mail_save_context *_ctx)
 	/* Expunge all added messages from index */
 	if (ctx->failed && array_is_created(&ctx->dest_saved_uids)) {
 		i_assert(ctx->src_mbox != NULL);
-		seq_range_array_merge(&ctx->src_mbox->copy_rollback_expunge_uids, &ctx->dest_saved_uids);
 		/* Make sure context is not finished already */
 		ctx->finished = FALSE;
 		imapc_rollback_send_expunge(ctx);
