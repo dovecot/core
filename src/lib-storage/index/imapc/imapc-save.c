@@ -437,16 +437,29 @@ static void
 imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 {
 	struct imapc_save_rollback_context rctx = { .ctx = ctx };
-	struct imapc_client_mailbox *client_box = ctx->src_mbox->client_box;
+	struct imapc_client_mailbox *client_box;
+	struct imapc_command *cmd;
 	string_t *uids_str;
 	struct seqset_builder *seqset_builder;
 	struct seq_range_iter iter;
 	unsigned int i = 0;
 	uint32_t uid;
-	int ret = 0;
+	int ret;
 
 	if (!array_not_empty(&ctx->dest_saved_uids))
 		return;
+
+	/* The saved mails are expunged from the destination mailbox. It's
+	   opened only for saving, so it's not selected. Select it in a
+	   separate temporary mailbox. */
+	client_box = imapc_client_mailbox_open(ctx->mbox->storage->client->client,
+					       mailbox_get_name(&ctx->mbox->box),
+					       NULL);
+	cmd = imapc_save_rollback_cmd(&rctx, client_box, "SELECT");
+	imapc_command_set_flags(cmd, IMAPC_COMMAND_FLAG_SELECT);
+	imapc_command_sendf(cmd, "SELECT %s",
+			    imapc_mailbox_get_remote_name(ctx->mbox));
+	ret = imapc_save_rollback_wait(&rctx);
 
 	uids_str = t_str_new(128);
 	seqset_builder = seqset_builder_init(uids_str);
@@ -480,6 +493,7 @@ imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 		(void)imapc_save_rollback_expunge_uids(&rctx, client_box,
 						       str_c(uids_str));
 	}
+	imapc_client_mailbox_close(&client_box);
 }
 
 static void imapc_copy_request_free(struct imapc_copy_request **_request)
