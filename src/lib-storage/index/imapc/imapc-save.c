@@ -678,11 +678,12 @@ static void imapc_copy_bulk_callback(const struct imapc_command_reply *reply,
 	if (ctx->failed) {
 		/* If the saving already failed try to find UIDs already
 		   copied from the reply so that rollback can expunge
-		   them */
-		if (null_strcasecmp(reply->resp_text_key, "COPYUID") == 0) {
+		   them. The rollback is done later by the transaction
+		   commit or rollback. It can't be done here, because it
+		   would free the save context and the copy request, and
+		   it would run the ioloop while it's already running. */
+		if (null_strcasecmp(reply->resp_text_key, "COPYUID") == 0)
 			(void)imapc_save_copyuid(ctx, reply, &uid, &uid_count);
-			imapc_transaction_save_rollback(&ctx->ctx);
-		}
 	} else if (reply->state == IMAPC_COMMAND_STATE_OK) {
 		if (reply->resp_text_key != NULL &&
 		   strcasecmp(reply->resp_text_key, "COPYUID") == 0 &&
