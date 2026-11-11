@@ -352,6 +352,9 @@ static void test_dregex_groups_run(bool use_code)
 	const char *const skip_empty[] = {
 		"aaa-bb-ddd", "aaa", "bb", "ddd", NULL
 	};
+	const char *const whole_foo[] = { "foo", NULL };
+	const char *const whole_xyz[] = { "xyz", NULL };
+	const char *const whole_b[] = { "b", NULL };
 	const char *const empty_group[] = {
 		"aaa--", "aaa", "", NULL
 	};
@@ -383,6 +386,9 @@ static void test_dregex_groups_run(bool use_code)
 		{ "(\xc3\xa4)-(.+)", "\xc3\xa4-\xe2\x82\xac\xe2\x82\xac", 0, 1,
 		  utf8, NULL },
 		{ "<(.+)>", str_c(subject), 0, 1, long_groups, NULL },
+		{ "foo", "xfoox", 0, 1, whole_foo, NULL },
+		{ "x.z", "xyz", 0, 1, whole_xyz, NULL },
+		{ "(a)?b", "b", 0, 1, whole_b, NULL },
 		{ "x(a+)", "yyy", 0, 0, no_groups, NULL },
 		{ "(", "x", 0, -1, no_groups, "missing closing parenthesis" },
 		{ "a", "\xff", 0, -1, no_groups, "bad data value" },

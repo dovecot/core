@@ -47,7 +47,8 @@ int dregex_match(const char *pattern, const char *subject, enum dregex_flags fla
 		 const char **error_r);
 
 /* Matches the given regular expression pattern against the subject string and
- * appends the capture groups to groups_r. Same as dregex_match().
+ * appends the capture groups to groups_r, starting with the whole match.
+ * Same as dregex_match().
  *
  * Both pattern and subject are converted to UCS4 internally, making this UTF-8 safe.
  * Groups are converted from UCS4 to UTF-8 internally. They are allocated from
@@ -103,7 +104,8 @@ int dregex_code_import(struct dregex_code *code, const buffer_t *buffer,
  * Subject is converted to UCS4 internally, making this UTF-8 safe.
  *
  * Groups are converted from UCS4 to UTF-8 internally. They are appended to
- * groups_r and allocated from the data stack of the caller's current frame.
+ * groups_r, starting with the whole match, and allocated from the data stack
+ * of the caller's current frame.
  */
 int dregex_code_match_groups(struct dregex_code *code, const char *subject,
 			     ARRAY_TYPE(const_string) *groups_r, const char **error_r);

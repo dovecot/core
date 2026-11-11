@@ -354,7 +354,7 @@ int dregex_code_match_groups(struct dregex_code *code, const char *subject,
 					    mdata, error_r);
 	} T_END_PASS_STR_IF(ret < 0, error_r);
 
-	if (ret > 1) {
+	if (ret >= 1) {
 		const bool skip_empty =
 			HAS_ALL_BITS(code->flags, DREGEX_NO_EMPTY_SUB);
 		/* ret is number of groups */
