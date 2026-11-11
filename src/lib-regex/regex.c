@@ -296,6 +296,7 @@ static void extract_matches(uint count, pcre2_match_data *mdata,
 }
 
 static int dregex_code_match_int(struct dregex_code *code, const char *subject,
+				 ARRAY_TYPE(unichars) *subject_chars,
 				 pcre2_match_data *mdata, const char **error_r)
 {
 	i_assert(code != NULL);
@@ -304,11 +305,9 @@ static int dregex_code_match_int(struct dregex_code *code, const char *subject,
 
 	PCRE2_SIZE slen;
 	PCRE2_SPTR subject32;
-	ARRAY_TYPE(unichars) subject_chars;
 
-	t_array_init(&subject_chars, 128);
 	bool refuse_non_ascii = HAS_ALL_BITS(code->flags, DREGEX_ASCII_ONLY);
-	if (convert_to_sptr(subject, &subject_chars, &subject32, &slen,
+	if (convert_to_sptr(subject, subject_chars, &subject32, &slen,
 			    refuse_non_ascii) < 0)
 		return handle_error(PCRE2_ERROR_BADDATA, error_r);
 
@@ -342,20 +341,28 @@ int dregex_code_match_groups(struct dregex_code *code, const char *subject,
 {
 	i_assert(code != NULL);
 	i_assert(code->pat != NULL);
+	pcre2_match_data *mdata =
+		pcre2_match_data_create(code->max_capture_groups, code->gctx);
+	/* The match data refers to the converted subject until the groups
+	   are extracted, so it can't be allocated from the data stack frame. */
+	ARRAY_TYPE(unichars) subject_chars;
 	int ret;
 
+	i_array_init(&subject_chars, 128);
 	T_BEGIN {
-		pcre2_match_data *mdata =
-			pcre2_match_data_create(code->max_capture_groups, code->gctx);
-		ret = dregex_code_match_int(code, subject, mdata, error_r);
-		if (ret > 1) {
-			bool skip_empty = HAS_ALL_BITS(code->flags, DREGEX_NO_EMPTY_SUB);
-			/* ret is number of groups */
-			extract_matches((uint32_t)ret, mdata, skip_empty, groups_r);
-			ret = 1;
-		}
-		pcre2_match_data_free(mdata);
+		ret = dregex_code_match_int(code, subject, &subject_chars,
+					    mdata, error_r);
 	} T_END_PASS_STR_IF(ret < 0, error_r);
+
+	if (ret > 1) {
+		const bool skip_empty =
+			HAS_ALL_BITS(code->flags, DREGEX_NO_EMPTY_SUB);
+		/* ret is number of groups */
+		extract_matches((uint32_t)ret, mdata, skip_empty, groups_r);
+		ret = 1;
+	}
+	array_free(&subject_chars);
+	pcre2_match_data_free(mdata);
 	return ret;
 }
 

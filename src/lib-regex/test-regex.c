@@ -305,11 +305,115 @@ static void test_dregex_replace(void)
 	test_end();
 }
 
+struct group_test_case {
+	const char *pattern;
+	const char *subject;
+	enum dregex_flags flags;
+	int ret;
+	const char *const *groups;
+	const char *error;
+};
+
+/* Overwrite memory that a popped data stack frame left behind. */
+static void clobber_data_stack(void)
+{
+	const size_t chunk_size = 1024;
+
+	for (unsigned int i = 0; i < 256; i++) {
+		char *buf = t_malloc_no0(chunk_size);
+
+		for (size_t j = 0; j < chunk_size; j++)
+			buf[j] = j % 8 == 7 ? '\0' : 'X';
+	}
+}
+
+static void
+check_groups(const ARRAY_TYPE(const_string) *groups,
+	     const struct group_test_case *test, unsigned int idx)
+{
+	const unsigned int expected_count = str_array_length(test->groups);
+
+	clobber_data_stack();
+	test_assert_cmp_idx(array_count(groups), ==, expected_count, idx);
+	if (array_count(groups) != expected_count)
+		return;
+	for (unsigned int i = 0; i < expected_count; i++) {
+		const char *group = array_idx_elem(groups, i);
+		test_assert_strcmp_idx(group, test->groups[i], idx);
+	}
+}
+
+static void test_dregex_code_match_groups(void)
+{
+	const char *const basic[] = {
+		"aaa-bb-ddd", "aaa", "bb", "", "ddd", NULL
+	};
+	const char *const skip_empty[] = {
+		"aaa-bb-ddd", "aaa", "bb", "ddd", NULL
+	};
+	const char *const empty_group[] = {
+		"aaa--", "aaa", "", NULL
+	};
+	const char *const utf8[] = {
+		"\xc3\xa4-\xe2\x82\xac\xe2\x82\xac", "\xc3\xa4",
+		"\xe2\x82\xac\xe2\x82\xac", NULL
+	};
+	string_t *capture = t_str_new(16100);
+	string_t *subject = t_str_new(16100);
+	string_t *whole = t_str_new(16100);
+
+	str_append_c(subject, '<');
+	for (unsigned int i = 0; i < 16000; i++)
+		str_append_c(capture, 'a' + i % 26);
+	str_append_str(subject, capture);
+	str_append_c(subject, '>');
+	str_append_c(whole, '<');
+	str_append_str(whole, capture);
+	str_append_c(whole, '>');
+	const char *const long_groups[] = {
+		str_c(whole), str_c(capture), NULL
+	};
+
+	const struct group_test_case cases[] = {
+		{ "(a+)-(b*)(c)?-(d+)", "aaa-bb-ddd", 0, 1, basic, NULL },
+		{ "(a+)-(b*)(c)?-(d+)", "aaa-bb-ddd", DREGEX_NO_EMPTY_SUB, 1,
+		  skip_empty, NULL },
+		{ "(a+)-(b*)-", "aaa--", 0, 1, empty_group, NULL },
+		{ "(\xc3\xa4)-(.+)", "\xc3\xa4-\xe2\x82\xac\xe2\x82\xac", 0, 1,
+		  utf8, NULL },
+		{ "<(.+)>", str_c(subject), 0, 1, long_groups, NULL },
+	};
+	struct dregex_code *code = dregex_code_create();
+
+	test_begin("dregex_code_match_groups");
+	for (unsigned int i = 0; i < N_ELEMENTS(cases); i++) T_BEGIN {
+		const char *error = NULL;
+		ARRAY_TYPE(const_string) groups;
+		int ret;
+
+		i_array_init(&groups, 4);
+		ret = dregex_code_compile(code, cases[i].pattern,
+					  cases[i].flags, &error);
+		if (ret == 0) {
+			ret = dregex_code_match_groups(code, cases[i].subject,
+						       &groups, &error);
+		}
+		test_assert_cmp_idx(ret, ==, cases[i].ret, i);
+		check_groups(&groups, &cases[i], i);
+		if (cases[i].ret < 0)
+			test_assert_strcmp_idx(error, cases[i].error, i);
+		array_free(&groups);
+	} T_END;
+	dregex_code_free(&code);
+	test_end();
+}
+
 int main(void)
 {
 	void (*const tests[])(void) = {
 		test_dregex_match,
 		test_dregex_replace,
+		test_dregex_code_match_groups,
 		NULL
 	};
 

@@ -95,7 +95,8 @@ int dregex_code_import(struct dregex_code *code, const buffer_t *buffer,
  *
  * Subject is converted to UCS4 internally, making this UTF-8 safe.
  *
- * Groups are converted from UCS4 to UTF-8 internally.
+ * Groups are converted from UCS4 to UTF-8 internally. They are appended to
+ * groups_r and allocated from the data stack of the caller's current frame.
  */
 int dregex_code_match_groups(struct dregex_code *code, const char *subject,
 			     ARRAY_TYPE(const_string) *groups_r, const char **error_r);
