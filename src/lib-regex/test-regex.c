@@ -343,7 +343,7 @@ check_groups(const ARRAY_TYPE(const_string) *groups,
 	}
 }
 
-static void test_dregex_code_match_groups(void)
+static void test_dregex_groups_run(bool use_code)
 {
 	const char *const no_groups[] = { NULL };
 	const char *const basic[] = {
@@ -387,20 +387,29 @@ static void test_dregex_code_match_groups(void)
 		{ "(", "x", 0, -1, no_groups, "missing closing parenthesis" },
 		{ "a", "\xff", 0, -1, no_groups, "bad data value" },
 	};
-	struct dregex_code *code = dregex_code_create();
+	struct dregex_code *code = NULL;
 
-	test_begin("dregex_code_match_groups");
+	if (use_code)
+		code = dregex_code_create();
 	for (unsigned int i = 0; i < N_ELEMENTS(cases); i++) T_BEGIN {
 		const char *error = NULL;
 		ARRAY_TYPE(const_string) groups;
 		int ret;
 
 		i_array_init(&groups, 4);
-		ret = dregex_code_compile(code, cases[i].pattern,
-					  cases[i].flags, &error);
-		if (ret == 0) {
-			ret = dregex_code_match_groups(code, cases[i].subject,
-						       &groups, &error);
+		if (use_code) {
+			ret = dregex_code_compile(code, cases[i].pattern,
+						  cases[i].flags, &error);
+			if (ret == 0) {
+				ret = dregex_code_match_groups(code,
+							       cases[i].subject,
+							       &groups, &error);
+			}
+		} else {
+			ret = dregex_match_groups(cases[i].pattern,
+						  cases[i].subject,
+						  cases[i].flags, &groups,
+						  &error);
 		}
 		test_assert_cmp_idx(ret, ==, cases[i].ret, i);
 		check_groups(&groups, &cases[i], i);
@@ -409,6 +418,19 @@ static void test_dregex_code_match_groups(void)
 		array_free(&groups);
 	} T_END;
 	dregex_code_free(&code);
+}
+
+static void test_dregex_code_match_groups(void)
+{
+	test_begin("dregex_code_match_groups");
+	test_dregex_groups_run(TRUE);
+	test_end();
+}
+
+static void test_dregex_match_groups(void)
+{
+	test_begin("dregex_match_groups");
+	test_dregex_groups_run(FALSE);
 	test_end();
 }
 
@@ -418,6 +440,7 @@ int main(void)
 		test_dregex_match,
 		test_dregex_replace,
 		test_dregex_code_match_groups,
+		test_dregex_match_groups,
 		NULL
 	};
 

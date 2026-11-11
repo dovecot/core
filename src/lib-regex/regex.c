@@ -493,13 +493,14 @@ int dregex_match_groups(const char *pattern, const char *subject, enum dregex_fl
 	int ret;
 
 	T_BEGIN {
-		if (dregex_code_compile(code, pattern, flags, error_r) < 0)
-			ret = -1;
-		else {
-			ret = dregex_code_match_groups(code, subject, groups_r,
-						       error_r);
-		}
+		ret = dregex_code_compile(code, pattern, flags, error_r);
 	} T_END_PASS_STR_IF(ret < 0, error_r);
+
+	if (ret >= 0) {
+		ret = dregex_code_match_groups(code, subject, groups_r,
+					       error_r);
+	}
+
 	dregex_code_free(&code);
 
 	return ret;

@@ -46,6 +46,13 @@ struct dregex_params {
 int dregex_match(const char *pattern, const char *subject, enum dregex_flags flags,
 		 const char **error_r);
 
+/* Matches the given regular expression pattern against the subject string and
+ * appends the capture groups to groups_r. Same as dregex_match().
+ *
+ * Both pattern and subject are converted to UCS4 internally, making this UTF-8 safe.
+ * Groups are converted from UCS4 to UTF-8 internally. They are allocated from
+ * the data stack of the caller's current frame.
+ */
 int dregex_match_groups(const char *pattern, const char *subject, enum dregex_flags flags,
 			ARRAY_TYPE(const_string) *groups_r, const char **error_r);
 
