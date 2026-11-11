@@ -707,10 +707,14 @@ static void http_client_queue_request_timeout(struct http_client_queue *queue)
 	i_assert(count > 0);
 	t_array_init(&failed_requests, count);
 	for (i = 0; i < count; i++) {
-		if (reqs[i]->timeout_time.tv_sec > 0 &&
-		    timeval_cmp_margin(&reqs[i]->timeout_time,
+		if (reqs[i]->timeout_time.tv_sec == 0) {
+			/* Requests with no timeout are appended to the back */
+			break;
+		}
+		if (timeval_cmp_margin(&reqs[i]->timeout_time,
 				       &ioloop_timeval,
 				       TIMEOUT_CMP_MARGIN_USECS) > 0) {
+			/* Request not yet timed out */
 			break;
 		}
 		array_push_back(&failed_requests, &reqs[i]);

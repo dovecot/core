@@ -1632,6 +1632,25 @@ static void test_server_request_timed_out(unsigned int index)
 	test_server_run(index);
 }
 
+static void test_request_timed_out_input3(struct server_connection *conn)
+{
+	static const char *resp =
+		"HTTP/1.1 200 OK\r\n"
+		"Content-Length: 18\r\n"
+		"\r\n"
+		"Everything is OK\r\n";
+
+	i_sleep_msecs(1000);
+	o_stream_nsend_str(conn->conn.output, resp);
+	server_connection_deinit(&conn);
+}
+
+static void test_server_request_timed_out3(unsigned int index)
+{
+	test_server_input = test_request_timed_out_input3;
+	test_server_run(index);
+}
+
 /* client */
 
 struct _request_timed_out1_ctx {
@@ -1745,6 +1764,59 @@ test_client_request_timed_out2(const struct http_client_settings *client_set)
 	return TRUE;
 }
 
+struct _request_timed_out3_ctx {
+	unsigned int count;
+};
+
+static void
+test_client_request_timed_out3_response(const struct http_response *resp,
+					struct _request_timed_out3_ctx *ctx)
+{
+	i_assert(ctx->count > 0);
+	switch (--ctx->count) {
+	case 1:
+		test_client_assert_response(resp,
+			resp->status == HTTP_CLIENT_REQUEST_ERROR_TIMED_OUT);
+		break;
+	case 0:
+		test_client_assert_response(resp, resp->status == 200);
+		i_free(ctx);
+		io_loop_stop(ioloop);
+		break;
+	default:
+		i_unreached();
+	}
+}
+
+static bool
+test_client_request_timed_out3(const struct http_client_settings *client_set)
+{
+	struct http_client_request *hreq;
+	struct _request_timed_out3_ctx *ctx;
+
+	ctx = i_new(struct _request_timed_out3_ctx, 1);
+	ctx->count = 2;
+
+	http_client = http_client_init(client_set, client_event);
+
+	hreq = http_client_request(
+		http_client, "GET", net_ip2addr(&bind_ip),
+		"/request-timed-out3.txt",
+		test_client_request_timed_out3_response, ctx);
+	http_client_request_set_port(hreq, bind_ports[0]);
+	http_client_request_set_timeout_msecs(hreq, 500);
+	http_client_request_submit(hreq);
+
+	hreq = http_client_request(
+		http_client, "GET", net_ip2addr(&bind_ip),
+		"/request-timed-out3.txt",
+		test_client_request_timed_out3_response, ctx);
+	http_client_request_set_port(hreq, bind_ports[0]);
+	http_client_request_submit(hreq);
+
+	return TRUE;
+}
+
 /* test */
 
 static void test_request_timed_out(void)
@@ -1805,6 +1877,15 @@ static void test_request_timed_out(void)
 	test_run_client_server(&http_client_set,
 			       test_client_request_timed_out2,
 			       test_server_request_timed_out, 1, NULL);
+	test_end();
+
+	test_begin("request timed out: with and without absolute timeout");
+	test_client_defaults(&http_client_set);
+	http_client_set.request_max_attempts = 1;
+	http_client_set.max_parallel_connections = 2;
+	test_run_client_server(&http_client_set,
+			       test_client_request_timed_out3,
+			       test_server_request_timed_out3, 1, NULL);
 	test_end();
 }
 
