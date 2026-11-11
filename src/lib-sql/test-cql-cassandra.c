@@ -310,9 +310,9 @@ static void test_sql_cassandra(void)
 	sql_prepared_statement_unref(&bad_prep_stmt);
 
 	/* Many statements in one transaction, each bound to its own not-yet-
-	   prepared prepared statement: the transaction's sweep must record
-	   that it depends on every one of them before returning, regardless
-	   of which prepare resolves first over the network. Getting that
+	   prepared prepared statement: each of them must be recorded as
+	   part of the transaction when it's added, regardless of which
+	   prepare resolves first over the network. Getting that
 	   wrong frees whichever statement the sweep hasn't reached yet as
 	   soon as its own prepare resolves, while it's still a member of the
 	   transaction's statement array - a heap-use-after-free the next
@@ -351,6 +351,68 @@ static void test_sql_cassandra(void)
 		for (unsigned int i = 0; i < N; i++)
 			sql_prepared_statement_unref(&preps[i]);
 	}
+
+	/* A prepare that finishes while its transaction is still open:
+	   the statements were added with sql_update_stmt(), but commit
+	   hasn't been called yet. They have to stay in the transaction,
+	   bound, instead of being taken for orphans of a finished
+	   transaction and freed - the commit would then use and free them
+	   a second time.
+
+	   A third statement using the same prepared statement is run as a
+	   query to wait for the prepare. The statements waiting for a
+	   prepare are finished in the order they were created, so when
+	   this query returns, the transaction's statements have been
+	   handled. The query text differs from every other one in this
+	   file, so the prepared statement really isn't prepared yet. */
+	t = sql_transaction_begin(sql);
+	prep_stmt = sql_prepared_statement_init(sql, t_strdup_printf(
+		"INSERT INTO %s (foo) VALUES (?)", test_cassandra_tbl_bar));
+	stmt = sql_statement_init_prepared(prep_stmt);
+	sql_statement_bind_str(stmt, 0, "early1");
+	sql_update_stmt(t, &stmt);
+	stmt = sql_statement_init_prepared(prep_stmt);
+	sql_statement_bind_str(stmt, 0, "early2");
+	sql_update_stmt(t, &stmt);
+	stmt = sql_statement_init_prepared(prep_stmt);
+	sql_statement_bind_str(stmt, 0, "early3");
+	cursor = test_cassandra_statement_query(&stmt);
+	test_assert(sql_result_next_row(cursor) == SQL_RESULT_NEXT_LAST);
+	sql_result_unref(cursor);
+	test_assert(test_cassandra_transaction_commit(&t, &error) == 0);
+	test_assert(error == NULL);
+	sql_prepared_statement_unref(&prep_stmt);
+
+	test_cassandra_assert_bar_row(sql, "early1");
+	test_cassandra_assert_bar_row(sql, "early2");
+	test_cassandra_assert_bar_row(sql, "early3");
+
+	/* The same with a prepare that fails while the transaction is still
+	   open: the transaction remembers the failure and the commit
+	   returns it, rolling back without logging an error. */
+	t = sql_transaction_begin(sql);
+	bad_prep_stmt = sql_prepared_statement_init(sql, t_strdup_printf(
+		"INSERT INTO %s (foo, no_such_column) VALUES (?,?)",
+		test_cassandra_tbl_bar));
+	stmt = sql_statement_init_prepared(bad_prep_stmt);
+	sql_statement_bind_str(stmt, 0, "earlybad1");
+	sql_statement_bind_str(stmt, 1, "x");
+	sql_update_stmt(t, &stmt);
+	stmt = sql_statement_init_prepared(bad_prep_stmt);
+	sql_statement_bind_str(stmt, 0, "earlybad2");
+	sql_statement_bind_str(stmt, 1, "y");
+	sql_update_stmt(t, &stmt);
+	stmt = sql_statement_init_prepared(bad_prep_stmt);
+	sql_statement_bind_str(stmt, 0, "earlybad3");
+	sql_statement_bind_str(stmt, 1, "z");
+	cursor = test_cassandra_statement_query(&stmt);
+	test_assert(sql_result_next_row(cursor) == SQL_RESULT_NEXT_ERROR);
+	test_assert(sql_result_get_error(cursor) != NULL);
+	sql_result_unref(cursor);
+	test_assert(test_cassandra_transaction_commit(&t, &error) == -1);
+	test_assert(error != NULL &&
+		    str_begins_with(error, "Failed to prepare statement '"));
+	sql_prepared_statement_unref(&bad_prep_stmt);
 
 	/* multi-type prepared statement: bind str, uuid, int64 and binary,
 	   then read every value back and confirm it round-tripped */

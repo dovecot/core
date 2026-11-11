@@ -3149,17 +3149,11 @@ static void cassandra_transaction_finish(struct cassandra_transaction_context *c
 		if (stmt->prep != NULL && stmt->cass_stmt == NULL) {
 			/* Wait for prepare to finish in
 			   prepare_finish_statement(), which will resume this
-			   sweep. Keep scanning instead of returning here -
-			   every statement still waiting on its own prepare
-			   must be marked before this call returns, not just
-			   the first one found, since they can resolve in any
-			   order. A statement left unmarked would, on
-			   resolving, find no pending_transaction and no
-			   result and treat itself as orphaned by an already
-			   finished transaction - freeing itself while still
-			   a live member of ctx->statements. */
+			   sweep. The rest of the statements are still checked,
+			   so one that can't be sent fails the transaction
+			   without waiting for the prepare. */
 			i_assert(stmt->prepare_pending);
-			stmt->pending_transaction = ctx;
+			i_assert(stmt->pending_transaction == ctx);
 			waiting_for_prepare = TRUE;
 			continue;
 		}
@@ -3449,6 +3443,23 @@ static bool prepare_finish_arg(struct cassandra_sql_statement *stmt,
 	return TRUE;
 }
 
+/* The prepare of a statement in a transaction has finished. */
+static void
+prepare_finish_transaction(struct cassandra_transaction_context *ctx,
+			   const char *error)
+{
+	if (ctx->callback == NULL) {
+		/* The transaction hasn't been committed yet. The statement
+		   stays in it, and the commit sends it or fails with the
+		   error. */
+		if (error != NULL)
+			transaction_set_failed(ctx, error);
+		return;
+	}
+	/* the commit is waiting for the prepare */
+	cassandra_transaction_finish(ctx, error);
+}
+
 static void prepare_finish_statement(struct cassandra_sql_statement *stmt)
 {
 	const struct cassandra_sql_arg *arg;
@@ -3466,8 +3477,8 @@ static void prepare_finish_statement(struct cassandra_sql_statement *stmt)
 				"Failed to prepare statement '%s': %s",
 				sql_statement_get_log_query(&stmt->stmt),
 				stmt->prep->error);
-			cassandra_transaction_finish(stmt->pending_transaction,
-						     error);
+			prepare_finish_transaction(stmt->pending_transaction,
+						   error);
 		} else if (stmt->result != NULL) {
 			stmt->result->error = i_strdup(stmt->prep->error);
 			result_finish(stmt->result);
@@ -3497,8 +3508,8 @@ static void prepare_finish_statement(struct cassandra_sql_statement *stmt)
 			"Statement '%s': Failed to bind arguments",
 			sql_statement_get_log_query(&stmt->stmt));
 		if (stmt->pending_transaction != NULL) {
-			cassandra_transaction_finish(stmt->pending_transaction,
-						     error);
+			prepare_finish_transaction(stmt->pending_transaction,
+						   error);
 		} else if (stmt->result != NULL) {
 			stmt->result->error = i_strdup(error);
 			result_finish(stmt->result);
@@ -3509,7 +3520,7 @@ static void prepare_finish_statement(struct cassandra_sql_statement *stmt)
 		return;
 	}
 	if (stmt->pending_transaction != NULL)
-		cassandra_transaction_finish(stmt->pending_transaction, NULL);
+		prepare_finish_transaction(stmt->pending_transaction, NULL);
 	else if (stmt->result != NULL) {
 		cassandra_statement_send_query(stmt);
 		cassandra_sql_statement_free(stmt);
@@ -3517,11 +3528,10 @@ static void prepare_finish_statement(struct cassandra_sql_statement *stmt)
 		/* its transaction already finished without it (the
 		   transaction failed on an earlier statement while this one
 		   was still pending its own prepare) - nothing else is
-		   waiting on it. cassandra_transaction_finish() marks
-		   pending_transaction on every statement still awaiting its
-		   own prepare before it returns, so a statement belonging
-		   to a still-live transaction always has it set here; NULL
-		   means the transaction is gone. */
+		   waiting on it. pending_transaction is set when the
+		   statement is added to a transaction, so a statement
+		   belonging to a still-live transaction always has it set
+		   here; NULL means the transaction is gone. */
 		cassandra_sql_statement_free(stmt);
 	}
 }
@@ -3916,6 +3926,9 @@ driver_cassandra_update_stmt(struct sql_transaction_context *_ctx,
 		return;
 	}
 
+	/* prepare_finish_statement() needs this, if the statement is still
+	   waiting for its prepare */
+	stmt->pending_transaction = ctx;
 	array_push_back(&ctx->statements, &stmt);
 }
 
