@@ -51,10 +51,10 @@ typedef void (*test_dns_init_t)(void);
  */
 
 /* common */
+static struct event *common_event, *dns_event, *client_event, *server_event;
 static struct ip_addr bind_ip;
 static in_port_t *bind_ports = 0;
 static struct ioloop *ioloop;
-static bool debug = FALSE;
 
 /* server */
 static struct io *io_listen;
@@ -102,10 +102,13 @@ test_client_assert_response(const struct http_response *resp,
 
 	test_assert(resp->reason != NULL && *resp->reason != '\0');
 
-	if (!condition)
-		i_error("BAD RESPONSE: %u %s", resp->status, reason);
-	else if (debug)
-		i_debug("RESPONSE: %u %s", resp->status, resp->reason);
+	if (!condition) {
+		e_error(client_event, "BAD RESPONSE: %u %s",
+			resp->status, reason);
+	} else {
+		e_debug(client_event, "RESPONSE: %u %s",
+			resp->status, resp->reason);
+	}
 }
 
 /*
@@ -290,8 +293,7 @@ test_client_connection_refused_response(const struct http_response *resp,
 static void
 test_client_connection_refused_timeout(struct _connection_refused *ctx)
 {
-	if (debug)
-		i_debug("TIMEOUT (ok)");
+	e_debug(client_event, "TIMEOUT (ok)");
 	timeout_remove(&ctx->to);
 }
 
@@ -404,8 +406,7 @@ static void
 test_client_connection_lost_prematurely_timeout(
 	struct _connection_lost_prematurely *ctx)
 {
-	if (debug)
-		i_debug("TIMEOUT (ok)");
+	e_debug(client_event, "TIMEOUT (ok)");
 	timeout_remove(&ctx->to);
 }
 
@@ -915,8 +916,7 @@ static void test_retry_payload_input(struct server_connection *conn)
 	i_assert(ctx->eoh);
 
 	if (strcmp(line, "This is the payload we expect.") == 0) {
-		if (debug)
-			i_debug("Expected payload received");
+		e_debug(server_event, "Expected payload received");
 		o_stream_nsend_str(conn->conn.output,
 				   "HTTP/1.1 500 Oh no!\r\n"
 				   "Connection: close\r\n"
@@ -924,7 +924,7 @@ static void test_retry_payload_input(struct server_connection *conn)
 				   "\r\n"
 				   "Expected result\r\n");
 	} else {
-		i_error("Unexpected payload received: `%s'",
+		e_error(server_event, "Unexpected payload received: `%s'",
 			str_sanitize(line, 128));
 		o_stream_nsend_str(conn->conn.output,
 				   "HTTP/1.1 501 Oh no!\r\n"
@@ -963,8 +963,7 @@ test_client_retry_payload_response(const struct http_response *resp,
 	test_client_assert_response(resp, resp->status == 500);
 
 	if (http_client_request_try_retry(rctx->req)) {
-		if (debug)
-			i_debug("retrying");
+		e_debug(client_event, "retrying");
 		return;
 	}
 	i_free(rctx);
@@ -1082,8 +1081,7 @@ test_client_connection_lost_response(const struct http_response *resp,
 		resp->status == HTTP_CLIENT_REQUEST_ERROR_CONNECTION_LOST);
 
 	if (http_client_request_try_retry(rctx->req)) {
-		if (debug)
-			i_debug("retrying");
+		e_debug(client_event, "retrying");
 		return;
 	}
 	i_free(rctx);
@@ -1327,8 +1325,7 @@ test_client_connection_lost_sub_ioloop_response(
 	struct http_client_request *hreq;
 	struct ioloop *sub_ioloop;
 
-	if (debug)
-		i_debug("RESPONSE: %u %s", resp->status, resp->reason);
+	e_debug(client_event, "RESPONSE: %u %s", resp->status, resp->reason);
 
 	test_assert(resp->status == 200 ||
 		    resp->status == HTTP_CLIENT_REQUEST_ERROR_CONNECTION_LOST);
@@ -1693,8 +1690,7 @@ static void
 test_client_request_timed_out2_timeout(struct _request_timed_out2_ctx *ctx)
 {
 	timeout_remove(&ctx->to);
-	if (debug)
-		i_debug("TIMEOUT");
+	e_debug(client_event, "TIMEOUT");
 }
 
 static void
@@ -1852,8 +1848,7 @@ test_client_request_aborted_early_response(
 	const struct http_response *resp,
 	struct _request_aborted_early_ctx *ctx ATTR_UNUSED)
 {
-	if (debug)
-		i_debug("RESPONSE: %u %s", resp->status, resp->reason);
+	e_debug(client_event, "RESPONSE: %u %s", resp->status, resp->reason);
 
 	/* abort does not trigger callback */
 	test_assert(FALSE);
@@ -2051,8 +2046,7 @@ test_client_client_deinit_early_response(
 	const struct http_response *resp,
 	struct _client_deinit_early_ctx *ctx ATTR_UNUSED)
 {
-	if (debug)
-		i_debug("RESPONSE: %u %s", resp->status, resp->reason);
+	e_debug(client_event, "RESPONSE: %u %s", resp->status, resp->reason);
 
 	/* abort does not trigger callback */
 	test_assert(FALSE);
@@ -2170,8 +2164,7 @@ test_client_retry_with_delay_response(
 	ctx->time = ioloop_timeval;
 	if (http_client_request_try_retry(ctx->req)) {
 		ctx->retries++;
-		if (debug)
-			i_debug("retrying");
+		e_debug(client_event, "retrying");
 		return;
 	}
 
@@ -2482,8 +2475,7 @@ test_dns_lookup_ttl_input(struct server_connection *conn)
 	while ((line = i_stream_read_next_line(conn->conn.input)) != NULL) {
 		if (str_begins_with(line, "VERSION"))
 			continue;
-		if (debug)
-			i_debug("DNS REQUEST %u: %s", count, line);
+		e_debug(dns_event, "DNS REQUEST %u: %s", count, line);
 
 		if (count == 0) {
 			o_stream_nsend_str(conn->conn.output,
@@ -2778,8 +2770,7 @@ static void test_dns_reconnect_failure_input(struct server_connection *conn)
 	while ((line = i_stream_read_next_line(conn->conn.input)) != NULL) {
 		if (str_begins_with(line, "VERSION"))
 			continue;
-		if (debug)
-			i_debug("DNS REQUEST %u: %s", count, line);
+		e_debug(dns_event, "DNS REQUEST %u: %s", count, line);
 
 		if (count == 0) {
 			o_stream_nsend_str(conn->conn.output,
@@ -2848,8 +2839,7 @@ test_client_reconnect_failure_next(struct _reconnect_failure_ctx *ctx)
 {
 	struct http_client_request *hreq;
 
-	if (debug)
-		i_debug("NEXT REQUEST");
+	e_debug(client_event, "NEXT REQUEST");
 
 	timeout_remove(&ctx->to);
 
@@ -2930,8 +2920,7 @@ static void test_multi_ip_attempts_input(struct server_connection *conn)
 	while ((line = i_stream_read_next_line(conn->conn.input)) != NULL) {
 		if (str_begins_with(line, "VERSION"))
 			continue;
-		if (debug)
-			i_debug("DNS REQUEST %u: %s", count, line);
+		e_debug(dns_event, "DNS REQUEST %u: %s", count, line);
 
 		if (strcmp(line, "IP\ttest1.local") == 0) {
 			o_stream_nsend_str(conn->conn.output,
@@ -3171,8 +3160,7 @@ static void test_client_idle_connections_stage2_start(struct _idle_connections *
 	struct http_client_request *hreq;
 	unsigned int i;
 
-	if (debug)
-		i_debug("STAGE 2");
+	e_debug(client_event, "STAGE 2");
 
 	timeout_remove(&ctx->to);
 
@@ -3195,8 +3183,7 @@ test_client_idle_connections_response_stage1(const struct http_response *resp,
 	test_client_assert_response(resp, resp->status == 200);
 
 	if (--ctx->count == 0) {
-		if (debug)
-			i_debug("START STAGE 2");
+		e_debug(client_event, "START STAGE 2");
 		ctx->to = timeout_add_short(
 			550, test_client_idle_connections_stage2_start, ctx);
 	}
@@ -3209,8 +3196,7 @@ test_client_idle_connections(const struct http_client_settings *client_set)
 	struct _idle_connections *ctx;
 	unsigned int i;
 
-	if (debug)
-		i_debug("STAGE 1");
+	e_debug(client_event, "STAGE 1");
 
 	ctx = i_new(struct _idle_connections, 1);
 	ctx->max = client_set->max_parallel_connections;
@@ -3287,8 +3273,7 @@ test_dns_idle_hosts_input(struct server_connection *conn)
 	while ((line = i_stream_read_next_line(conn->conn.input)) != NULL) {
 		if (str_begins_with(line, "VERSION"))
 			continue;
-		if (debug)
-			i_debug("DNS REQUEST: %s", line);
+		e_debug(dns_event, "DNS REQUEST: %s", line);
 
 		if (strcmp(line, "IP\thosta") == 0) {
 			o_stream_nsend_str(conn->conn.output,
@@ -3397,8 +3382,7 @@ test_client_idle_hosts_response_hostb(const struct http_response *resp,
 		resp->status == HTTP_CLIENT_REQUEST_ERROR_HOST_LOOKUP_FAILED);
 
 	if (http_client_request_try_retry(ctx->hostb_req)) {
-		if (debug)
-			i_debug("retrying");
+		e_debug(client_event, "retrying");
 		return;
 	}
 
@@ -3580,6 +3564,7 @@ static void server_connection_init(int fd)
 	conn = p_new(pool, struct server_connection, 1);
 	conn->pool = pool;
 
+	conn->conn.event_parent = server_event;
 	connection_init_server(server_conn_list, &conn->conn,
 			       "server connection", fd, fd);
 
@@ -3667,8 +3652,7 @@ struct test_server_data {
 static int test_open_server_fd(in_port_t *bind_port)
 {
 	int fd = net_listen(&bind_ip, bind_port, 128);
-	if (debug)
-		i_debug("server listening on %u", *bind_port);
+	e_debug(common_event, "server listening on %u", *bind_port);
 	if (fd == -1) {
 		i_fatal("listen(%s:%u) failed: %m",
 			net_ip2addr(&bind_ip), *bind_port);
@@ -3680,16 +3664,14 @@ static int test_run_server(struct test_server_data *data)
 {
 	i_set_failure_prefix("SERVER[%u]: ", data->index + 1);
 
-	if (debug)
-		i_debug("PID=%s", my_pid);
+	e_debug(server_event, "PID=%s", my_pid);
 
 	test_subprocess_notify_signal_send_parent(SIGHUP);
 	ioloop = io_loop_create();
 	data->server_test(data->index);
 	io_loop_destroy(&ioloop);
 
-	if (debug)
-		i_debug("Terminated");
+	e_debug(server_event, "Terminated");
 
 	i_close_fd(&fd_listen);
 	i_free(bind_ports);
@@ -3701,16 +3683,14 @@ static int test_run_dns(test_dns_init_t dns_test)
 {
 	i_set_failure_prefix("DNS: ");
 
-	if (debug)
-		i_debug("PID=%s", my_pid);
+	e_debug(dns_event, "PID=%s", my_pid);
 
 	test_subprocess_notify_signal_send_parent(SIGHUP);
 	ioloop = io_loop_create();
 	dns_test();
 	io_loop_destroy(&ioloop);
 
-	if (debug)
-		i_debug("Terminated");
+	e_debug(dns_event, "Terminated");
 
 	i_close_fd(&fd_listen);
 	i_free(bind_ports);
@@ -3724,15 +3704,13 @@ test_run_client(const struct http_client_settings *client_set,
 {
 	i_set_failure_prefix("CLIENT: ");
 
-	if (debug)
-		i_debug("PID=%s", my_pid);
+	e_debug(client_event, "PID=%s", my_pid);
 
 	ioloop = io_loop_create();
 	test_client_run(client_test, client_set);
 	io_loop_destroy(&ioloop);
 
-	if (debug)
-		i_debug("Terminated");
+	e_debug(client_event, "Terminated");
 }
 
 static void
@@ -3806,11 +3784,22 @@ test_run_client_server(const struct http_client_settings *client_set,
 
 static void main_init(void)
 {
-	/* nothing yet */
+	common_event = event_create(test_event);
+	dns_event = event_create(common_event);
+	event_set_append_log_prefix(dns_event, "test dns: ");
+	client_event = event_create(common_event);
+	event_set_append_log_prefix(client_event, "test client: ");
+	server_event = event_create(common_event);
+	event_set_append_log_prefix(server_event, "test server: ");
 }
 
 static void main_deinit(void)
 {
+	event_unref(&dns_event);
+	event_unref(&client_event);
+	event_unref(&server_event);
+	event_unref(&common_event);
+
 	/* also called from sub-processes */
 	settings_root_deinit(&set_root);
 }
@@ -3818,10 +3807,10 @@ static void main_deinit(void)
 int main(int argc, char *argv[])
 {
 	int c;
+	bool debug = FALSE;
 	int ret;
 
 	lib_init();
-	main_init();
 	struct http_client_context *cctx = http_client_get_global_context();
 	set_root = settings_root_init();
 	event_set_ptr(cctx->event, SETTINGS_EVENT_ROOT, set_root);
@@ -3839,6 +3828,7 @@ int main(int argc, char *argv[])
 	test_init();
 	event_set_forced_debug(test_event, debug);
 	test_subprocesses_init();
+	main_init();
 
 	/* listen on localhost */
 	i_zero(&bind_ip);
