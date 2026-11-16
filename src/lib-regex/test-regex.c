@@ -440,6 +440,45 @@ static void test_dregex_match_groups(void)
 	test_end();
 }
 
+static struct dregex_code *create_limited_code(void)
+{
+	const struct dregex_params params = {
+		.max_cpu_seconds = 1,
+		.max_capture_groups = 3,
+		.max_depth = 100,
+	};
+
+	return dregex_code_create_params(&params);
+}
+
+static void test_dregex_capture_group_limit(void)
+{
+	const char *const at_limit[] = { "abc", "a", "b", "c", NULL };
+	const struct group_test_case at_limit_case = {
+		.groups = at_limit,
+	};
+	struct dregex_code *code = create_limited_code();
+	const char *error = NULL;
+	ARRAY_TYPE(const_string) groups;
+
+	test_begin("dregex capture group limit");
+
+	t_array_init(&groups, 4);
+	test_assert_cmp(dregex_code_compile(code, "(a)(b)(c)", 0, &error),
+			==, 0);
+	test_assert_cmp(dregex_code_match_groups(code, "abc", &groups, &error),
+			==, 1);
+	check_groups(&groups, &at_limit_case, 0);
+
+	test_assert_cmp(dregex_code_compile(code, "(a)(b)(c)(d)", 0, &error),
+			==, 0);
+	test_assert_cmp(dregex_code_match(code, "abcd", &error), ==, -1);
+	test_assert_strcmp(error, "too many capture groups (maximum 3)");
+	dregex_code_free(&code);
+
+	test_end();
+}
+
 int main(void)
 {
 	void (*const tests[])(void) = {
@@ -447,6 +486,7 @@ int main(void)
 		test_dregex_replace,
 		test_dregex_code_match_groups,
 		test_dregex_match_groups,
+		test_dregex_capture_group_limit,
 		NULL
 	};
 

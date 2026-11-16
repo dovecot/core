@@ -166,6 +166,12 @@ static int handle_error(int ret, const char *func, const char **error_r)
 }
 #define handle_error(ret, error_r) handle_error((ret), __func__, (error_r))
 
+static const char *too_many_groups_error(const struct dregex_code *code)
+{
+	return t_strdup_printf("too many capture groups (maximum %u)",
+			       code->max_capture_groups);
+}
+
 int dregex_code_compile(struct dregex_code *code, const char *pattern,
 			enum dregex_flags flags, const char **error_r)
 {
@@ -328,11 +334,15 @@ static int dregex_code_match_int(struct dregex_code *code, const char *subject,
 
 	if (ret == PCRE2_ERROR_NOMATCH) {
 		/* did not match */
-		ret = 0;
-	} else if (ret < 0) {
-		return handle_error(ret, error_r);
+		return 0;
 	}
-
+	if (ret < 0)
+		return handle_error(ret, error_r);
+	if (ret == 0) {
+		/* matched, but the groups didn't fit into the match data */
+		*error_r = too_many_groups_error(code);
+		return -1;
+	}
 	return ret;
 }
 
@@ -342,7 +352,8 @@ int dregex_code_match_groups(struct dregex_code *code, const char *subject,
 	i_assert(code != NULL);
 	i_assert(code->pat != NULL);
 	pcre2_match_data *mdata =
-		pcre2_match_data_create(code->max_capture_groups, code->gctx);
+		pcre2_match_data_create(code->max_capture_groups + 1,
+					code->gctx);
 	/* The match data refers to the converted subject until the groups
 	   are extracted, so it can't be allocated from the data stack frame. */
 	ARRAY_TYPE(unichars) subject_chars;
