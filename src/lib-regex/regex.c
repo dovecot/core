@@ -172,6 +172,21 @@ static const char *too_many_groups_error(const struct dregex_code *code)
 			       code->max_capture_groups);
 }
 
+static int dregex_code_check_groups(const struct dregex_code *code,
+				    const pcre2_code *pat, const char **error_r)
+{
+	uint32_t count;
+	int ret = pcre2_pattern_info(pat, PCRE2_INFO_CAPTURECOUNT, &count);
+
+	if (ret < 0)
+		return handle_error(ret, error_r);
+	if (count > code->max_capture_groups) {
+		*error_r = too_many_groups_error(code);
+		return -1;
+	}
+	return 0;
+}
+
 int dregex_code_compile(struct dregex_code *code, const char *pattern,
 			enum dregex_flags flags, const char **error_r)
 {
@@ -230,6 +245,11 @@ int dregex_code_compile(struct dregex_code *code, const char *pattern,
 	if (code->pat == NULL)
 		return handle_error(errcode, error_r);
 
+	if (dregex_code_check_groups(code, code->pat, error_r) < 0) {
+		pcre2_code_free(code->pat);
+		code->pat = NULL;
+		return -1;
+	}
 	return 0;
 }
 
@@ -266,6 +286,11 @@ int dregex_code_import(struct dregex_code *code, const buffer_t *buffer,
 		return handle_error(ret, error_r);
 	i_assert(ret > 0);
 
+	if (dregex_code_check_groups(code, code->pat, error_r) < 0) {
+		pcre2_code_free(code->pat);
+		code->pat = NULL;
+		return -1;
+	}
 	return 0;
 }
 

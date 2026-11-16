@@ -457,6 +457,8 @@ static void test_dregex_capture_group_limit(void)
 	const struct group_test_case at_limit_case = {
 		.groups = at_limit,
 	};
+	const char *const too_many_error =
+		"too many capture groups (maximum 3)";
 	struct dregex_code *code = create_limited_code();
 	const char *error = NULL;
 	ARRAY_TYPE(const_string) groups;
@@ -471,10 +473,30 @@ static void test_dregex_capture_group_limit(void)
 	check_groups(&groups, &at_limit_case, 0);
 
 	test_assert_cmp(dregex_code_compile(code, "(a)(b)(c)(d)", 0, &error),
-			==, 0);
-	test_assert_cmp(dregex_code_match(code, "abcd", &error), ==, -1);
-	test_assert_strcmp(error, "too many capture groups (maximum 3)");
+			==, -1);
+	test_assert_strcmp(error, too_many_error);
 	dregex_code_free(&code);
+
+	struct dregex_code *big = dregex_code_create();
+	buffer_t *exported = t_buffer_create(256);
+
+	test_assert_cmp(dregex_code_compile(big, "(a)(b)(c)(d)", 0, &error),
+			==, 0);
+	dregex_code_export(big, exported);
+	code = create_limited_code();
+	test_assert_cmp(dregex_code_import(code, exported, &error), ==, -1);
+	test_assert_strcmp(error, too_many_error);
+	dregex_code_free(&code);
+
+	buffer_set_used_size(exported, 0);
+	test_assert_cmp(dregex_code_compile(big, "(a)(b)(c)", 0, &error),
+			==, 0);
+	dregex_code_export(big, exported);
+	code = create_limited_code();
+	test_assert_cmp(dregex_code_import(code, exported, &error), ==, 0);
+	test_assert_cmp(dregex_code_match(code, "abc", &error), ==, 1);
+	dregex_code_free(&code);
+	dregex_code_free(&big);
 
 	test_end();
 }
