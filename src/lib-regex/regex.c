@@ -110,9 +110,7 @@ static const struct dregex_params default_params = {
 
 struct dregex_code *dregex_code_create(void)
 {
-	struct dregex_code *code = dregex_code_create_params(&default_params);
-	dregex_code_init(code);
-	return code;
+	return dregex_code_create_params(&default_params);
 }
 
 static const PCRE2_SPTR empty_str = U"";
