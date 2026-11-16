@@ -98,7 +98,10 @@ int dregex_code_compile(struct dregex_code *code, const char *pattern,
 /* Exports the compiled pattern into the given buffer. */
 void dregex_code_export(const struct dregex_code *code, buffer_t *buffer);
 
-/* Imports a compiled pattern from the given buffer. */
+/* Imports a compiled pattern from the given buffer. Replaces the code's
+ * current pattern.
+ * Returns 0 on success, -1 on error with error_r set and the code unchanged.
+ */
 int dregex_code_import(struct dregex_code *code, const buffer_t *buffer,
 		       const char **error_r);
 

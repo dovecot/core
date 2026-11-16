@@ -280,17 +280,20 @@ void dregex_code_export(const struct dregex_code *code, buffer_t *buffer)
 int dregex_code_import(struct dregex_code *code, const buffer_t *buffer,
 		       const char **error_r)
 {
-	int ret = pcre2_serialize_decode(&code->pat, 1, buffer->data,
-					 code->gctx);
+	pcre2_code *pat;
+	int ret = pcre2_serialize_decode(&pat, 1, buffer->data, code->gctx);
+
 	if (ret < 0)
 		return handle_error(ret, error_r);
 	i_assert(ret > 0);
 
-	if (dregex_code_check_groups(code, code->pat, error_r) < 0) {
-		pcre2_code_free(code->pat);
-		code->pat = NULL;
+	if (dregex_code_check_groups(code, pat, error_r) < 0) {
+		pcre2_code_free(pat);
 		return -1;
 	}
+	if (code->pat != NULL)
+		pcre2_code_free(code->pat);
+	code->pat = pat;
 	return 0;
 }
 

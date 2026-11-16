@@ -457,6 +457,10 @@ static void test_dregex_capture_group_limit(void)
 	const struct group_test_case at_limit_case = {
 		.groups = at_limit,
 	};
+	const char *const kept[] = { "ac", "a", "c", NULL };
+	const struct group_test_case kept_case = {
+		.groups = kept,
+	};
 	const char *const too_many_error =
 		"too many capture groups (maximum 3)";
 	struct dregex_code *code = create_limited_code();
@@ -484,8 +488,16 @@ static void test_dregex_capture_group_limit(void)
 			==, 0);
 	dregex_code_export(big, exported);
 	code = create_limited_code();
+	test_assert_cmp(dregex_code_compile(code, "(a)(b)?(c)",
+					    DREGEX_NO_EMPTY_SUB, &error),
+			==, 0);
 	test_assert_cmp(dregex_code_import(code, exported, &error), ==, -1);
 	test_assert_strcmp(error, too_many_error);
+	/* the failed import left the previous pattern and flags intact */
+	t_array_init(&groups, 4);
+	test_assert_cmp(dregex_code_match_groups(code, "ac", &groups, &error),
+			==, 1);
+	check_groups(&groups, &kept_case, 0);
 	dregex_code_free(&code);
 
 	buffer_set_used_size(exported, 0);
