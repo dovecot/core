@@ -200,7 +200,7 @@ static ssize_t i_stream_raw_mbox_read(struct istream_private *stream)
 	stream->buffer = NULL;
 
 	do {
-		buf = i_stream_get_data(stream->parent, &pos);
+		pos = i_stream_get_data_size(stream->parent);
 		if (pos > 1 && stream->istream.v_offset + pos >
 		    rstream->input_peak_offset) {
 			/* fake our read count. needed because if in the end
