@@ -27,6 +27,11 @@ enum dregex_flags {
 	/* Replacement string is literal */
 	DREGEX_REPLACE_LITERAL = BIT(10),
 };
+#define DREGEX_ALL_FLAGS \
+	(DREGEX_ANCHORED | DREGEX_NOSUB | DREGEX_ICASE | DREGEX_NEWLINE | \
+	 DREGEX_NOTBOL | DREGEX_NOTEOL | DREGEX_ASCII_ONLY | \
+	 DREGEX_EXTENDED | DREGEX_NO_EMPTY_SUB | DREGEX_REPLACE_ALL | \
+	 DREGEX_REPLACE_LITERAL)
 
 /* The caller must set every value: 0 does not select a default. */
 struct dregex_params {
@@ -95,11 +100,11 @@ void dregex_code_free(struct dregex_code **_code);
 int dregex_code_compile(struct dregex_code *code, const char *pattern,
 			enum dregex_flags flags, const char **error_r);
 
-/* Appends the compiled pattern to the given buffer. */
+/* Appends the compiled pattern and its flags to the given buffer. */
 void dregex_code_export(const struct dregex_code *code, buffer_t *buffer);
 
-/* Imports a compiled pattern from a buffer that holds only what
- * dregex_code_export() wrote. Replaces the code's current pattern.
+/* Imports a compiled pattern and its flags from a buffer that holds only
+ * what dregex_code_export() wrote. Replaces the code's current pattern.
  * Returns 0 on success, -1 on error with error_r set and the code unchanged.
  *
  * The buffer must come from dregex_code_export() and must not be read from

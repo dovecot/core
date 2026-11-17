@@ -515,9 +515,9 @@ static void test_dregex_capture_group_limit(void)
 
 static void test_dregex_export_import(void)
 {
-	const char *const all_groups[] = { "ac", "a", "", "c", NULL };
-	const struct group_test_case all_groups_case = {
-		.groups = all_groups,
+	const char *const skip_empty[] = { "ac", "a", "c", NULL };
+	const struct group_test_case skip_empty_case = {
+		.groups = skip_empty,
 	};
 	struct dregex_code *orig = dregex_code_create();
 	struct dregex_code *code = dregex_code_create();
@@ -528,7 +528,9 @@ static void test_dregex_export_import(void)
 
 	test_begin("dregex export and import");
 
-	test_assert_cmp(dregex_code_compile(orig, "(a)(b)?(c)", 0, &error),
+	/* match flags are kept */
+	test_assert_cmp(dregex_code_compile(orig, "(a)(b)?(c)",
+					    DREGEX_NO_EMPTY_SUB, &error),
 			==, 0);
 	dregex_code_export(orig, exported);
 	test_assert_cmp(dregex_code_compile(code, "x", 0, &error), ==, 0);
@@ -536,7 +538,15 @@ static void test_dregex_export_import(void)
 	t_array_init(&groups, 4);
 	test_assert_cmp(dregex_code_match_groups(code, "ac", &groups, &error),
 			==, 1);
-	check_groups(&groups, &all_groups_case, 0);
+	check_groups(&groups, &skip_empty_case, 0);
+
+	buffer_set_used_size(exported, 0);
+	test_assert_cmp(dregex_code_compile(orig, "^a", DREGEX_NOTBOL, &error),
+			==, 0);
+	dregex_code_export(orig, exported);
+	test_assert_cmp(dregex_code_match(orig, "a", &error), ==, 0);
+	test_assert_cmp(dregex_code_import(code, exported, &error), ==, 0);
+	test_assert_cmp(dregex_code_match(code, "a", &error), ==, 0);
 
 	/* the size must match the data */
 	const size_t used = exported->used;
@@ -548,9 +558,9 @@ static void test_dregex_export_import(void)
 		/* empty */
 		{ .drop = used },
 		/* shorter than the header */
-		{ .drop = used - 2 },
-		/* header only */
 		{ .drop = used - 4 },
+		/* header only */
+		{ .drop = used - 8 },
 		/* truncated data */
 		{ .drop = 1 },
 		/* trailing data */
@@ -572,17 +582,28 @@ static void test_dregex_export_import(void)
 	/* the size matches, but there is no room for the PCRE2 header */
 	const size_t tiny_sizes[] = { 0, 1, 15 };
 	for (unsigned int i = 0; i < N_ELEMENTS(tiny_sizes); i++) {
-		uint8_t size_be[sizeof(uint32_t)];
+		uint8_t header[2 * sizeof(uint32_t)];
 
-		cpu32_to_be_unaligned(tiny_sizes[i], size_be);
+		memset(header, 0, sizeof(header));
+		cpu32_to_be_unaligned(tiny_sizes[i], header + sizeof(uint32_t));
 		buffer_set_used_size(bad, 0);
-		buffer_append(bad, size_be, sizeof(size_be));
+		buffer_append(bad, header, sizeof(header));
 		buffer_append_zero(bad, tiny_sizes[i]);
 		test_assert_cmp_idx(dregex_code_import(code, bad, &error),
 				    ==, -1, i);
 		test_assert_strcmp_idx(error,
 				       "exported regex has an invalid size", i);
 	}
+
+	/* unknown flags */
+	buffer_set_used_size(bad, 0);
+	buffer_append(bad, exported->data, used);
+	cpu32_to_be_unaligned(BIT(31), buffer_get_modifiable_data(bad, NULL));
+	test_assert_cmp(dregex_code_import(code, bad, &error), ==, -1);
+	test_assert_strcmp(error, "exported regex has unknown flags");
+
+	/* the rejected imports left the previous pattern and flags intact */
+	test_assert_cmp(dregex_code_match(code, "a", &error), ==, 0);
 
 	dregex_code_free(&code);
 	dregex_code_free(&orig);
