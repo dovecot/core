@@ -278,10 +278,14 @@ static void extract_matches(uint count, pcre2_match_data *mdata,
 			continue;
 		} else if (rc == PCRE2_ERROR_UNAVAILABLE)
 			continue;
-		pcre2_substring_get_bynumber(mdata, i, &buf, &bsize);
+		/* The length lookup above rules out the failures that can
+		   happen here, and the allocator does not return NULL. */
+		if (pcre2_substring_get_bynumber(mdata, i, &buf, &bsize) != 0)
+			continue;
 		buffer_t *output = t_buffer_create(bsize);
 		uni_ucs4_to_utf8(buf, bsize, output);
 		const char *substr = str_c(output);
+		pcre2_substring_free(buf);
 		array_push_back(groups_r, &substr);
 	}
 }
