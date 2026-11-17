@@ -342,6 +342,7 @@ int dregex_code_match_groups(struct dregex_code *code, const char *subject,
 			extract_matches((uint32_t)ret, mdata, skip_empty, groups_r);
 			ret = 1;
 		}
+		pcre2_match_data_free(mdata);
 	} T_END_PASS_STR_IF(ret < 0, error_r);
 	return ret;
 }
