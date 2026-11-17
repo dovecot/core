@@ -18,6 +18,13 @@
 #define DREGEX_MAX_CAPTURE_GROUPS 100
 #define DREGEX_MAX_CPU_SECONDS 1
 
+/* Exported code is the size of the PCRE2 data as a 32 bit big endian number,
+   followed by the serialized PCRE2 data. */
+#define DREGEX_EXPORT_HEADER_SIZE 4
+/* The serialized PCRE2 data starts with a header of four 32 bit numbers:
+   magic, version, config and the number of codes. */
+#define DREGEX_PCRE2_HEADER_SIZE 16
+
 struct dregex_code {
 	pool_t pool;
 
@@ -273,6 +280,10 @@ void dregex_code_export(const struct dregex_code *code, buffer_t *buffer)
 	/* There must be only one pattern */
 	i_assert(ret == 1);
 
+	i_assert(size <= UINT32_MAX);
+	uint8_t header[DREGEX_EXPORT_HEADER_SIZE];
+	cpu32_to_be_unaligned(size, header);
+	buffer_append(buffer, header, sizeof(header));
 	buffer_append(buffer, bytes, size);
 	pcre2_serialize_free(bytes);
 }
@@ -280,9 +291,19 @@ void dregex_code_export(const struct dregex_code *code, buffer_t *buffer)
 int dregex_code_import(struct dregex_code *code, const buffer_t *buffer,
 		       const char **error_r)
 {
+	size_t used;
+	const unsigned char *data = buffer_get_data(buffer, &used);
 	pcre2_code *pat;
-	int ret = pcre2_serialize_decode(&pat, 1, buffer->data, code->gctx);
 
+	if (used < DREGEX_EXPORT_HEADER_SIZE + DREGEX_PCRE2_HEADER_SIZE ||
+	    be32_to_cpu_unaligned(data) != used - DREGEX_EXPORT_HEADER_SIZE) {
+		*error_r = "exported regex has an invalid size";
+		return -1;
+	}
+
+	int ret = pcre2_serialize_decode(&pat, 1,
+					 data + DREGEX_EXPORT_HEADER_SIZE,
+					 code->gctx);
 	if (ret < 0)
 		return handle_error(ret, error_r);
 	i_assert(ret > 0);

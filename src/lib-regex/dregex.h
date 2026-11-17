@@ -95,12 +95,16 @@ void dregex_code_free(struct dregex_code **_code);
 int dregex_code_compile(struct dregex_code *code, const char *pattern,
 			enum dregex_flags flags, const char **error_r);
 
-/* Exports the compiled pattern into the given buffer. */
+/* Appends the compiled pattern to the given buffer. */
 void dregex_code_export(const struct dregex_code *code, buffer_t *buffer);
 
-/* Imports a compiled pattern from the given buffer. Replaces the code's
- * current pattern.
+/* Imports a compiled pattern from a buffer that holds only what
+ * dregex_code_export() wrote. Replaces the code's current pattern.
  * Returns 0 on success, -1 on error with error_r set and the code unchanged.
+ *
+ * The buffer must come from dregex_code_export() and must not be read from
+ * untrusted or user-writable storage: PCRE2 trusts the serialized data, and
+ * the size check only catches a length mismatch.
  */
 int dregex_code_import(struct dregex_code *code, const buffer_t *buffer,
 		       const char **error_r);

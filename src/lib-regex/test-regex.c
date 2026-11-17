@@ -513,6 +513,82 @@ static void test_dregex_capture_group_limit(void)
 	test_end();
 }
 
+static void test_dregex_export_import(void)
+{
+	const char *const all_groups[] = { "ac", "a", "", "c", NULL };
+	const struct group_test_case all_groups_case = {
+		.groups = all_groups,
+	};
+	struct dregex_code *orig = dregex_code_create();
+	struct dregex_code *code = dregex_code_create();
+	buffer_t *exported = t_buffer_create(256);
+	buffer_t *bad = t_buffer_create(256);
+	const char *error = NULL;
+	ARRAY_TYPE(const_string) groups;
+
+	test_begin("dregex export and import");
+
+	test_assert_cmp(dregex_code_compile(orig, "(a)(b)?(c)", 0, &error),
+			==, 0);
+	dregex_code_export(orig, exported);
+	test_assert_cmp(dregex_code_compile(code, "x", 0, &error), ==, 0);
+	test_assert_cmp(dregex_code_import(code, exported, &error), ==, 0);
+	t_array_init(&groups, 4);
+	test_assert_cmp(dregex_code_match_groups(code, "ac", &groups, &error),
+			==, 1);
+	check_groups(&groups, &all_groups_case, 0);
+
+	/* the size must match the data */
+	const size_t used = exported->used;
+	const struct {
+		/* bytes removed from the end of the export */
+		size_t drop;
+		const char *append;
+	} invalid_sizes[] = {
+		/* empty */
+		{ .drop = used },
+		/* shorter than the header */
+		{ .drop = used - 2 },
+		/* header only */
+		{ .drop = used - 4 },
+		/* truncated data */
+		{ .drop = 1 },
+		/* trailing data */
+		{ .append = "x" },
+	};
+	for (unsigned int i = 0; i < N_ELEMENTS(invalid_sizes); i++) {
+		buffer_set_used_size(bad, 0);
+		buffer_append(bad, exported->data, used - invalid_sizes[i].drop);
+		if (invalid_sizes[i].append != NULL) {
+			buffer_append(bad, invalid_sizes[i].append,
+				      strlen(invalid_sizes[i].append));
+		}
+		test_assert_cmp_idx(dregex_code_import(code, bad, &error),
+				    ==, -1, i);
+		test_assert_strcmp_idx(error,
+				       "exported regex has an invalid size", i);
+	}
+
+	/* the size matches, but there is no room for the PCRE2 header */
+	const size_t tiny_sizes[] = { 0, 1, 15 };
+	for (unsigned int i = 0; i < N_ELEMENTS(tiny_sizes); i++) {
+		uint8_t size_be[sizeof(uint32_t)];
+
+		cpu32_to_be_unaligned(tiny_sizes[i], size_be);
+		buffer_set_used_size(bad, 0);
+		buffer_append(bad, size_be, sizeof(size_be));
+		buffer_append_zero(bad, tiny_sizes[i]);
+		test_assert_cmp_idx(dregex_code_import(code, bad, &error),
+				    ==, -1, i);
+		test_assert_strcmp_idx(error,
+				       "exported regex has an invalid size", i);
+	}
+
+	dregex_code_free(&code);
+	dregex_code_free(&orig);
+	test_end();
+}
+
 int main(void)
 {
 	void (*const tests[])(void) = {
@@ -521,6 +597,7 @@ int main(void)
 		test_dregex_code_match_groups,
 		test_dregex_match_groups,
 		test_dregex_capture_group_limit,
+		test_dregex_export_import,
 		NULL
 	};
 
