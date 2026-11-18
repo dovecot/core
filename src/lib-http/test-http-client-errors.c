@@ -1693,7 +1693,8 @@ static void
 test_client_request_timed_out2_timeout(struct _request_timed_out2_ctx *ctx)
 {
 	timeout_remove(&ctx->to);
-	i_debug("TIMEOUT");
+	if (debug)
+		i_debug("TIMEOUT");
 }
 
 static void
