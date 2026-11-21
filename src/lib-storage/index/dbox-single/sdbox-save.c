@@ -203,9 +203,20 @@ static int dbox_save_finish_write(struct mail_save_context *_ctx)
 		array_pop_back(&ctx->files);
 	} else {
 		dbox_file_append_checkpoint(ctx->append_ctx);
-		if (dbox_file_append_commit(&ctx->append_ctx) < 0)
+		if (dbox_file_append_commit(&ctx->append_ctx) < 0) {
+			/* The save failed, so the mail must not stay in the
+			   transaction: its record would be committed, and
+			   the saves after it would get its place. */
 			ctx->ctx.failed = TRUE;
-		dbox_file_close(*files);
+			index_storage_save_abort_last(&ctx->ctx.ctx,
+						      ctx->ctx.seq);
+			(void)sdbox_file_unlink_aborted_save(
+				container_of(*files, struct sdbox_file, file));
+			dbox_file_unref(files);
+			array_pop_back(&ctx->files);
+		} else {
+			dbox_file_close(*files);
+		}
 	}
 
 	i_stream_unref(&ctx->ctx.input);
