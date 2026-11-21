@@ -132,6 +132,8 @@ struct mailbox_list {
 	pool_t guid_cache_pool;
 	HASH_TABLE(uint8_t *, struct mailbox_guid_cache_rec *) guid_cache;
 	bool guid_cache_errors;
+	/* An error of making the cache has been logged. */
+	bool guid_cache_error_logged;
 
 	/* Last error set in mailbox_list_set_critical(). */
 	char *last_internal_error;

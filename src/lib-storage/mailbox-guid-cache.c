@@ -43,14 +43,38 @@ static void mailbox_guid_cache_add_mailbox(struct mailbox_list *list,
 	struct mailbox *box;
 	struct mailbox_metadata metadata;
 	struct mailbox_guid_cache_rec *rec;
+	enum mail_error error;
+	const char *reason;
 	uint8_t *guid_p;
 
 	box = mailbox_alloc(list, info->vname, MAILBOX_FLAG_RAW_NAME);
 	if (mailbox_get_metadata(box, MAILBOX_METADATA_GUID,
 				 &metadata) < 0) {
-		e_error(box->event, "Couldn't get mailbox GUID: %s",
-			mailbox_get_last_internal_error(box, NULL));
-		list->guid_cache_errors = TRUE;
+		error = mailbox_get_last_mail_error(box);
+		if (error == MAIL_ERROR_PERM || error == MAIL_ERROR_NOTFOUND) {
+			/* The user may list the mailbox but not open it, or
+			   it was deleted after it was listed. Neither is an
+			   error of the cache: no GUID is found for the
+			   mailbox, which is the same as the GUID of a mailbox
+			   that doesn't exist. */
+			e_debug(box->event, "Skipping mailbox without a GUID "
+				"for the GUID cache: %s",
+				mailbox_get_last_internal_error(box, NULL));
+		} else {
+			/* The error is logged once. The cache can be made again
+			   while a client keeps asking for GUIDs that don't
+			   exist, and the same error would fill the log. */
+			reason = mailbox_get_last_internal_error(box, NULL);
+			if (!list->guid_cache_error_logged) {
+				e_error(box->event,
+					"Couldn't get mailbox GUID: %s", reason);
+				list->guid_cache_error_logged = TRUE;
+			} else {
+				e_debug(box->event,
+					"Couldn't get mailbox GUID: %s", reason);
+			}
+			list->guid_cache_errors = TRUE;
+		}
 	} else if ((rec = hash_table_lookup(list->guid_cache,
 			(const uint8_t *)metadata.guid)) != NULL) {
 		e_warning(list->event,
@@ -82,6 +106,9 @@ void mailbox_guid_cache_refresh(struct mailbox_list *list)
 		hash_table_clear(list->guid_cache, TRUE);
 		p_clear(list->guid_cache_pool);
 	}
+	/* Log the first error of this refresh if the previous one had none. */
+	if (!list->guid_cache_errors)
+		list->guid_cache_error_logged = FALSE;
 	list->guid_cache_invalidated = FALSE;
 	list->guid_cache_updated = FALSE;
 	list->guid_cache_errors = FALSE;
@@ -118,4 +145,6 @@ void mailbox_guid_cache_refresh(struct mailbox_list *list)
 
 	if (mailbox_list_iter_deinit(&ctx) < 0)
 		list->guid_cache_errors = TRUE;
+	if (list->guid_cache_errors)
+		list->guid_cache_error_logged = TRUE;
 }
