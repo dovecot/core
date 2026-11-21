@@ -225,12 +225,15 @@ log_append_ext_hdr_update(struct mail_index_export_context *ctx,
 				}
 				i_assert(u32.offset + u32.size <= ext_hdr_size);
 				buffer_append(buf, data + u32.offset, u32.size);
+				/* the reader skips the padding after each
+				   update */
+				if (buf->used % 4 != 0)
+					buffer_append_zero(buf, 4 - buf->used % 4);
 				started = FALSE;
 			}
 		}
 	}
-	if (buf->used % 4 != 0)
-		buffer_append_zero(buf, 4 - buf->used % 4);
+	i_assert(buf->used % 4 == 0);
 	log_append_buffer(ctx, buf, use_32 ? MAIL_TRANSACTION_EXT_HDR_UPDATE32 :
 			  MAIL_TRANSACTION_EXT_HDR_UPDATE);
 	buffer_free(&buf);

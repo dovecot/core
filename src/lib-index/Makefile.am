@@ -69,6 +69,7 @@ test_programs = \
 	test-mail-cache-purge \
 	test-mail-index \
 	test-mail-index-corruption \
+	test-mail-index-ext-hdr \
 	test-mail-index-map \
 	test-mail-index-modseq \
 	test-mail-index-sync-ext \
@@ -111,6 +112,10 @@ test_mail_index_corruption_SOURCES = \
 	test-mail-index-corruption-common.c
 test_mail_index_corruption_LDADD = $(noinst_LTLIBRARIES) $(test_libs)
 test_mail_index_corruption_DEPENDENCIES = $(test_deps)
+
+test_mail_index_ext_hdr_SOURCES = test-mail-index-ext-hdr.c
+test_mail_index_ext_hdr_LDADD = $(noinst_LTLIBRARIES) $(test_libs)
+test_mail_index_ext_hdr_DEPENDENCIES = $(test_deps)
 
 test_mail_index_map_SOURCES = test-mail-index-map.c
 test_mail_index_map_LDADD = $(noinst_LTLIBRARIES) $(test_libs)
