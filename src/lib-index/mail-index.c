@@ -640,7 +640,14 @@ static int mail_index_open_files(struct mail_index *index,
 				index->map->hdr.indexid = index->indexid;
 		}
 
-		ret = mail_transaction_log_create(index->log, FALSE);
+		if (index->log->head == NULL)
+			ret = mail_transaction_log_create(index->log, FALSE);
+		else {
+			/* Reading the index fscked it, which created the log
+			   (the extensions in the file were broken). Creating
+			   it again would leave a reference to the first one. */
+			ret = 1;
+		}
 		if (index->map != NULL) {
 			/* log creation could have changed it if someone else
 			   just created it. */

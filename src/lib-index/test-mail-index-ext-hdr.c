@@ -3,6 +3,10 @@
 #include "lib.h"
 #include "test-common.h"
 #include "test-mail-index.h"
+#include "mail-transaction-log-private.h"
+
+#include <fcntl.h>
+#include <unistd.h>
 
 static void test_mail_index_ext_hdr_updates(void)
 {
@@ -249,6 +253,71 @@ static void test_mail_index_ext_resize_lookup_in_trans(void)
 	test_end();
 }
 
+static void test_mail_index_open_lost_log_broken_ext(void)
+{
+	struct mail_index *index;
+	struct mail_index_view *view;
+	struct mail_index_transaction *trans;
+	struct mail_index_sync_ctx *sync_ctx;
+	struct mail_index_sync_rec sync_rec;
+	struct mail_index_transaction *sync_trans;
+	struct mail_index_view *sync_view;
+	struct mail_index_header hdr;
+	struct mail_index_ext_header ext_hdr;
+	const char *index_path, *log_path;
+	uint32_t ext_id, indexid = 0;
+	uint16_t name_size = 0;
+	int fd;
+
+	test_begin("mail index open with a lost log and a broken extension header");
+	index = test_mail_index_init(TRUE);
+	ext_id = mail_index_ext_register(index, "hdr", 16, 0, 0);
+	view = mail_index_view_open(index);
+	trans = mail_index_transaction_begin(view, 0);
+	mail_index_update_header_ext(trans, ext_id, 0, "abcd", 4);
+	test_assert(mail_index_transaction_commit(&trans) == 0);
+	mail_index_view_close(&view);
+	/* write the index file */
+	index->optimization_set.index.rewrite_max_log_bytes = 1;
+	test_assert(mail_index_sync_begin(index, &sync_ctx, &sync_view,
+					  &sync_trans, 0) == 1);
+	while (mail_index_sync_next(sync_ctx, &sync_rec)) ;
+	test_assert(mail_index_sync_commit(&sync_ctx) == 0);
+	index_path = t_strdup(index->filepath);
+	log_path = t_strconcat(index_path, ".log", NULL);
+	test_mail_index_close(&index);
+
+	/* the log has no index id, so it is lost */
+	fd = open(log_path, O_RDWR);
+	test_assert(fd != -1);
+	test_assert(pwrite(fd, &indexid, sizeof(indexid),
+		offsetof(struct mail_transaction_log_header, indexid)) ==
+		    sizeof(indexid));
+	i_close_fd(&fd);
+	/* and the name of the extension is empty */
+	fd = open(index_path, O_RDWR);
+	test_assert(fd != -1);
+	test_assert(pread(fd, &hdr, sizeof(hdr), 0) == sizeof(hdr));
+	test_assert(pread(fd, &ext_hdr, sizeof(ext_hdr), hdr.base_header_size) ==
+		    sizeof(ext_hdr));
+	test_assert(pwrite(fd, &name_size, sizeof(name_size), hdr.base_header_size +
+		offsetof(struct mail_index_ext_header, name_size)) ==
+		    sizeof(name_size));
+	i_close_fd(&fd);
+
+	/* The index is opened, which fscks it because of the extension and
+	   creates the log, and closed. The log was created twice, and the
+	   first one stayed referenced. */
+	test_expect_errors(5);
+	index = test_mail_index_open(TRUE);
+	test_expect_no_more_errors();
+	view = mail_index_view_open(index);
+	test_assert(mail_index_get_header(view)->indexid != 0);
+	mail_index_view_close(&view);
+	test_mail_index_deinit(&index);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -259,6 +328,7 @@ int main(void)
 		test_mail_index_ext_reset_resize_rec_update_new,
 		test_mail_index_ext_resize_rec_update_after_reset,
 		test_mail_index_ext_resize_lookup_in_trans,
+		test_mail_index_open_lost_log_broken_ext,
 		NULL
 	};
 
