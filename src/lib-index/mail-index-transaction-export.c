@@ -100,7 +100,8 @@ static void log_append_ext_intro(struct mail_index_export_context *ctx,
 	struct mail_index_transaction *t = ctx->trans;
 	const struct mail_index_registered_ext *rext;
 	const struct mail_index_ext *ext;
-        struct mail_transaction_ext_intro *intro, *resizes;
+	const struct mail_transaction_ext_intro *resizes;
+	struct mail_transaction_ext_intro *intro;
 	buffer_t *buf;
 	uint32_t idx;
 	unsigned int count;
@@ -118,13 +119,14 @@ static void log_append_ext_intro(struct mail_index_export_context *ctx,
 		resizes = NULL;
 		count = 0;
 	} else {
-		resizes = array_get_modifiable(&t->ext_resizes, &count);
+		resizes = array_get(&t->ext_resizes, &count);
 	}
 
 	buf = t_buffer_create(128);
+	intro = buffer_append_space_unsafe(buf, sizeof(*intro));
 	if (ext_id < count && resizes[ext_id].name_size != 0) {
 		/* we're resizing the extension. use the resize struct. */
-		intro = &resizes[ext_id];
+		*intro = resizes[ext_id];
 
 		if (idx != UINT32_MAX) {
 			intro->ext_id = idx;
@@ -133,10 +135,8 @@ static void log_append_ext_intro(struct mail_index_export_context *ctx,
 			intro->ext_id = UINT32_MAX;
 			intro->name_size = strlen(rext->name);
 		}
-		buffer_append(buf, intro, sizeof(*intro));
 	} else {
 		/* generate a new intro structure */
-		intro = buffer_append_space_unsafe(buf, sizeof(*intro));
 		intro->ext_id = idx;
 		intro->record_size = rext->record_size;
 		intro->record_align = rext->record_align;

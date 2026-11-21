@@ -53,10 +53,159 @@ static void test_mail_index_ext_hdr_updates(void)
 	test_end();
 }
 
+/* Create an index with one message and the extension "ext" registered.
+   Unless new_ext, the extension is written and then reset to reset id 1. */
+static struct mail_index *
+test_mail_index_ext_init(uint32_t hdr_size, uint16_t record_size,
+			 bool new_ext, uint32_t *ext_id_r)
+{
+	struct mail_index *index;
+	struct mail_index_view *view;
+	struct mail_index_transaction *trans;
+	uint32_t seq, uid_validity = 1234;
+
+	index = test_mail_index_init(TRUE);
+	*ext_id_r = mail_index_ext_register(index, "ext", hdr_size, record_size,
+					    record_size == 0 ? 0 : 8);
+	view = mail_index_view_open(index);
+	trans = mail_index_transaction_begin(view, 0);
+	mail_index_update_header(trans,
+		offsetof(struct mail_index_header, uid_validity),
+		&uid_validity, sizeof(uid_validity), TRUE);
+	mail_index_append(trans, 1, &seq);
+	if (!new_ext && hdr_size > 0)
+		mail_index_update_header_ext(trans, *ext_id_r, 0, "abcd", 4);
+	if (!new_ext && record_size > 0)
+		mail_index_update_ext(trans, seq, *ext_id_r, "12345678", NULL);
+	test_assert(mail_index_transaction_commit(&trans) == 0);
+	if (!new_ext) {
+		trans = mail_index_transaction_begin(view, 0);
+		mail_index_ext_reset(trans, *ext_id_r, 1, TRUE);
+		test_assert(mail_index_transaction_commit(&trans) == 0);
+	}
+	mail_index_view_close(&view);
+	return index;
+}
+
+static void test_mail_index_ext_resize_hdr_update(bool reset_in_trans)
+{
+	struct mail_index *index;
+	struct mail_index_view *view;
+	struct mail_index_transaction *trans;
+	unsigned char expected[32];
+	const void *data;
+	size_t size;
+	uint32_t ext_id, reset_id;
+
+	index = test_mail_index_ext_init(16, 0, FALSE, &ext_id);
+
+	/* resize and update the header inside and beyond the old size */
+	memset(expected, 0, sizeof(expected));
+	memcpy(expected + 4, "efgh", 4);
+	memcpy(expected + 20, "wxyz", 4);
+	view = mail_index_view_open(index);
+	trans = mail_index_transaction_begin(view, 0);
+	if (reset_in_trans)
+		mail_index_ext_reset(trans, ext_id, 2, TRUE);
+	mail_index_ext_resize_hdr(trans, ext_id, sizeof(expected));
+	mail_index_update_header_ext(trans, ext_id, 4, "efgh", 4);
+	mail_index_update_header_ext(trans, ext_id, 20, "wxyz", 4);
+	test_assert(mail_index_transaction_commit(&trans) == 0);
+	mail_index_view_close(&view);
+
+	view = mail_index_view_open(index);
+	mail_index_get_header_ext(view, ext_id, &data, &size);
+	test_assert_ucmp(size, ==, sizeof(expected));
+	test_assert(size == sizeof(expected) &&
+		    memcmp(data, expected, sizeof(expected)) == 0);
+	test_assert(mail_index_ext_get_reset_id(view, index->map, ext_id,
+						&reset_id));
+	test_assert_ucmp(reset_id, ==, reset_in_trans ? 2 : 1);
+	mail_index_view_close(&view);
+	test_mail_index_deinit(&index);
+}
+
+static void test_mail_index_ext_resize_hdr_update_after_reset(void)
+{
+	test_begin("mail index ext resize and header update after a reset");
+	test_mail_index_ext_resize_hdr_update(FALSE);
+	test_end();
+}
+
+static void test_mail_index_ext_reset_resize_hdr_update_after_reset(void)
+{
+	test_begin("mail index ext reset, resize and header update after a reset");
+	test_mail_index_ext_resize_hdr_update(TRUE);
+	test_end();
+}
+
+static void
+test_mail_index_ext_resize_rec_update(bool new_ext, bool reset_in_trans)
+{
+	static const char rec[] = "abcdefghijklmno";
+	struct mail_index *index;
+	struct mail_index_view *view;
+	struct mail_index_transaction *trans;
+	const void *data;
+	bool expunged;
+	uint32_t ext_id, hdr_size, reset_id;
+	uint16_t record_size, record_align;
+
+	index = test_mail_index_ext_init(0, 8, new_ext, &ext_id);
+
+	view = mail_index_view_open(index);
+	trans = mail_index_transaction_begin(view, 0);
+	if (reset_in_trans)
+		mail_index_ext_reset(trans, ext_id, 2, TRUE);
+	mail_index_ext_resize(trans, ext_id, 0, sizeof(rec), 8);
+	mail_index_update_ext(trans, 1, ext_id, rec, NULL);
+	test_assert(mail_index_transaction_commit(&trans) == 0);
+	mail_index_view_close(&view);
+
+	view = mail_index_view_open(index);
+	mail_index_ext_get_size(index->map, ext_id, &hdr_size, &record_size,
+				&record_align);
+	test_assert_ucmp(record_size, ==, sizeof(rec));
+	mail_index_lookup_ext(view, 1, ext_id, &data, &expunged);
+	test_assert(data != NULL && record_size == sizeof(rec) &&
+		    memcmp(data, rec, sizeof(rec)) == 0);
+	test_assert(mail_index_ext_get_reset_id(view, index->map, ext_id,
+						&reset_id));
+	test_assert_ucmp(reset_id, ==, reset_in_trans ? 2 : (new_ext ? 0 : 1));
+	mail_index_view_close(&view);
+	test_mail_index_deinit(&index);
+}
+
+static void test_mail_index_ext_resize_rec_update_new(void)
+{
+	test_begin("mail index ext resize and record update of a new extension");
+	test_mail_index_ext_resize_rec_update(TRUE, FALSE);
+	test_end();
+}
+
+static void test_mail_index_ext_reset_resize_rec_update_new(void)
+{
+	test_begin("mail index ext reset, resize and record update of a new extension");
+	test_mail_index_ext_resize_rec_update(TRUE, TRUE);
+	test_end();
+}
+
+static void test_mail_index_ext_resize_rec_update_after_reset(void)
+{
+	test_begin("mail index ext resize and record update after a reset");
+	test_mail_index_ext_resize_rec_update(FALSE, FALSE);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
 		test_mail_index_ext_hdr_updates,
+		test_mail_index_ext_resize_hdr_update_after_reset,
+		test_mail_index_ext_reset_resize_hdr_update_after_reset,
+		test_mail_index_ext_resize_rec_update_new,
+		test_mail_index_ext_reset_resize_rec_update_new,
+		test_mail_index_ext_resize_rec_update_after_reset,
 		NULL
 	};
 
