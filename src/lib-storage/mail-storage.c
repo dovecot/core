@@ -1264,42 +1264,60 @@ struct mailbox *mailbox_alloc_guid(struct mailbox_list *list,
 	struct mailbox *box = NULL;
 	struct mailbox_metadata metadata;
 	enum mail_error open_error = MAIL_ERROR_TEMP;
-	const char *vname;
+	/* The cache is refreshed at most once, so a retry can't go on forever:
+	   the name that the cache has for the GUID can resolve to another
+	   mailbox every time, for example when two mailboxes have names that
+	   normalize to the same name. */
+	bool retry = TRUE;
+	const char *vname, *error = NULL;
 
+retry:
 	if (mailbox_guid_cache_find(list, guid, &vname) < 0) {
 		vname = NULL;
 	} else if (vname != NULL) {
 		box = mailbox_alloc(list, vname, flags);
 		if (mailbox_get_metadata(box, MAILBOX_METADATA_GUID,
 					 &metadata) < 0) {
+			error = t_strdup_printf(
+				"Couldn't verify mailbox GUID: %s",
+				mailbox_get_last_internal_error(box, NULL));
 		} else if (memcmp(metadata.guid, guid,
 				  sizeof(metadata.guid)) != 0) {
-			/* GUID mismatch, refresh cache and try again */
-			mailbox_free(&box);
-			mailbox_guid_cache_refresh(list);
-			return mailbox_alloc_guid(list, guid, flags);
+			if (retry) {
+				/* GUID mismatch, refresh cache and try again */
+				mailbox_free(&box);
+				mailbox_guid_cache_refresh(list);
+				retry = FALSE;
+				goto retry;
+			}
+			error = t_strdup_printf("Mailbox %s has another GUID "
+				"even after refreshing the GUID cache", vname);
 		} else {
 			/* successfully opened the correct mailbox */
 			return box;
 		}
-		e_error(list->event, "mailbox_alloc_guid(%s): "
-			"Couldn't verify mailbox GUID: %s",
-			guid_128_to_string(guid),
-			mailbox_get_last_internal_error(box, NULL));
-		vname = NULL;
 		mailbox_free(&box);
+		vname = NULL;
 	} else {
 		vname = t_strdup_printf("(nonexistent mailbox with GUID=%s)",
 					guid_128_to_string(guid));
 		open_error = MAIL_ERROR_NOTFOUND;
 	}
 
+	if (error != NULL) {
+		e_error(list->event, "mailbox_alloc_guid(%s): %s",
+			guid_128_to_string(guid), error);
+	}
 	if (vname == NULL) {
 		vname = t_strdup_printf("(error in mailbox with GUID=%s)",
 					guid_128_to_string(guid));
 	}
 	box = mailbox_alloc(list, vname, flags);
 	box->open_error = open_error;
+	if (open_error == MAIL_ERROR_TEMP) {
+		/* don't leave the error of something else as the last one */
+		mail_storage_set_internal_error(box->storage);
+	}
 	return box;
 }
 

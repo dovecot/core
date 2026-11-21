@@ -142,6 +142,7 @@ test_programs = \
 	test-mail-storage \
 	test-mail-storage-corruption \
 	test-mailbox-get \
+	test-mailbox-guid-cache \
 	test-mailbox-list \
 	test-index
 
@@ -157,6 +158,10 @@ test_mail_search_args_imap_DEPENDENCIES = libstorage.la $(LIBDOVECOT_DEPS)
 test_mail_search_args_simplify_SOURCES = test-mail-search-args-simplify.c
 test_mail_search_args_simplify_LDADD = libstorage.la $(LIBDOVECOT)
 test_mail_search_args_simplify_DEPENDENCIES = libstorage.la $(LIBDOVECOT_DEPS)
+
+test_mailbox_guid_cache_SOURCES = test-mailbox-guid-cache.c
+test_mailbox_guid_cache_LDADD = libstorage.la $(LIBDOVECOT)
+test_mailbox_guid_cache_DEPENDENCIES = libstorage.la $(LIBDOVECOT_DEPS)
 
 test_mailbox_get_SOURCES = test-mailbox-get.c
 test_mailbox_get_LDADD = mailbox-get.lo $(test_libs)
