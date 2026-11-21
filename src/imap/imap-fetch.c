@@ -594,6 +594,11 @@ static int imap_fetch_more_int(struct imap_fetch_context *ctx, bool cancel)
 			/* no non-buffered handlers */
 			if (imap_fetch_flush_buffer(ctx) < 0)
 				return -1;
+		} else if (!state->line_partial) {
+			/* No handler wrote anything for this mail, and
+			   "* n FETCH (" alone can't be sent. Drop it so that
+			   the next mail's prefix doesn't follow it. */
+			str_truncate(state->cur_str, 0);
 		}
 
 		if (state->line_partial)
