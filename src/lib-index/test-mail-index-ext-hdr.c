@@ -197,6 +197,58 @@ static void test_mail_index_ext_resize_rec_update_after_reset(void)
 	test_end();
 }
 
+static void test_mail_index_ext_resize_lookup_in_trans(void)
+{
+	static const unsigned int resized_idx[] = { 1, 3, 7 };
+	struct mail_index *index;
+	struct mail_index_view *view, *tview;
+	struct mail_index_transaction *trans;
+	unsigned char data[16];
+	const void *data_r;
+	bool expunged;
+	uint32_t ext_ids[8], uid, uid_validity = 1234;
+	unsigned int i, n;
+
+	test_begin("mail index ext record lookup after a resize in the transaction");
+	for (n = 0; n < N_ELEMENTS(resized_idx); n++) {
+		index = test_mail_index_init(TRUE);
+		for (i = 0; i < N_ELEMENTS(ext_ids); i++) {
+			ext_ids[i] = mail_index_ext_register(index,
+				t_strdup_printf("ext%u", i), 0, 8, 8);
+		}
+		view = mail_index_view_open(index);
+		trans = mail_index_transaction_begin(view, 0);
+		mail_index_update_header(trans,
+			offsetof(struct mail_index_header, uid_validity),
+			&uid_validity, sizeof(uid_validity), TRUE);
+		mail_index_append(trans, 1, &uid);
+		mail_index_update_ext(trans, 1, ext_ids[resized_idx[n]],
+				      "abcdefgh", NULL);
+		test_assert_idx(mail_index_transaction_commit(&trans) == 0, n);
+		mail_index_view_close(&view);
+
+		/* the extension exists in the index with the old record size */
+		view = mail_index_view_open(index);
+		trans = mail_index_transaction_begin(view, 0);
+		mail_index_ext_resize(trans, ext_ids[resized_idx[n]], 0,
+				      sizeof(data), 8);
+		for (i = 0; i < sizeof(data); i++)
+			data[i] = 'a' + i;
+		mail_index_update_ext(trans, 1, ext_ids[resized_idx[n]], data,
+				      NULL);
+		tview = mail_index_transaction_open_updated_view(trans);
+		mail_index_lookup_ext(tview, 1, ext_ids[resized_idx[n]],
+				      &data_r, &expunged);
+		test_assert_idx(data_r != NULL &&
+				memcmp(data_r, data, sizeof(data)) == 0, n);
+		mail_index_view_close(&tview);
+		mail_index_transaction_rollback(&trans);
+		mail_index_view_close(&view);
+		test_mail_index_deinit(&index);
+	}
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -206,6 +258,7 @@ int main(void)
 		test_mail_index_ext_resize_rec_update_new,
 		test_mail_index_ext_reset_resize_rec_update_new,
 		test_mail_index_ext_resize_rec_update_after_reset,
+		test_mail_index_ext_resize_lookup_in_trans,
 		NULL
 	};
 

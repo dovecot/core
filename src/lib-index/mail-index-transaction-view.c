@@ -350,7 +350,7 @@ tview_return_updated_ext(struct mail_index_view_transaction *tview,
 	if (array_is_created(&tview->t->ext_resizes) &&
 	    ext_id < array_count(&tview->t->ext_resizes)) {
 		intro = array_idx(&tview->t->ext_resizes, ext_id);
-		if (intro[ext_id].name_size != 0) {
+		if (intro->name_size != 0) {
 			record_align = intro->record_align;
 			record_size = intro->record_size;
 		}
