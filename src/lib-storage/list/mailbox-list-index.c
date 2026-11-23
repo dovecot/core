@@ -990,10 +990,15 @@ int mailbox_list_index_refresh_force(struct mailbox_list *list)
 	}
 
 	view = mail_index_view_open(ilist->index);
-	if ((refresh = mailbox_list_index_need_refresh(ilist, view)) ||
-	    ilist->mailbox_tree == NULL) {
+	/* if the flag couldn't be written, this process has to read the
+	   mailboxes itself */
+	refresh = mailbox_list_index_need_refresh(ilist, view) ||
+		ilist->refresh_flag_unwritten;
+	if (refresh || ilist->mailbox_tree == NULL) {
 		/* refresh list of mailboxes */
 		ret = mailbox_list_index_sync(list, refresh);
+		if (ret == 0 && refresh)
+			ilist->refresh_flag_unwritten = FALSE;
 		if (ret < 0) {
 			/* I/O failure - don't try to handle corruption,
 			   since we don't have the latest state. */
@@ -1042,6 +1047,11 @@ static void mailbox_list_index_refresh_timeout(struct mailbox_list *list)
 
 	timeout_remove(&ilist->to_refresh);
 	(void)mailbox_list_index_refresh(list);
+	/* If the flag still couldn't be written, try again later. This is one
+	   attempt per timeout, and each one waits for the index's log lock at
+	   most as long as its lock timeout. */
+	if (ilist->refresh_flag_unwritten)
+		mailbox_list_index_refresh_timer_add(list);
 }
 
 void mailbox_list_index_refresh_later(struct mailbox_list *list)
@@ -1069,9 +1079,10 @@ void mailbox_list_index_refresh_later(struct mailbox_list *list)
 		mail_index_update_header_ext(trans, ilist->ext_id,
 			offsetof(struct mailbox_list_index_header, refresh_flag),
 			&new_hdr.refresh_flag, sizeof(new_hdr.refresh_flag));
+		/* A failure doesn't mean that the index is corrupted. Read the
+		   mailboxes at the next refresh. */
 		if (mail_index_transaction_commit(&trans) < 0)
-			mail_index_mark_corrupted(ilist->index);
-
+			ilist->refresh_flag_unwritten = TRUE;
 	}
 	mail_index_view_close(&view);
 
