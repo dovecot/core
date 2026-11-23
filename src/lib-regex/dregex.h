@@ -28,10 +28,14 @@ enum dregex_flags {
 	DREGEX_REPLACE_LITERAL = BIT(10),
 };
 
+/* The caller must set every value: 0 does not select a default. */
 struct dregex_params {
-	unsigned int max_cpu_seconds; /* maximum execution time, 1s default */
-	unsigned int max_capture_groups; /* maximum number of capture groups, 100 default */
-	unsigned int max_depth; /* maximum stack depth, 100 default */
+	/* maximum execution time, dregex_code_create() uses 1s */
+	unsigned int max_cpu_seconds;
+	/* maximum number of capture groups, dregex_code_create() uses 100 */
+	unsigned int max_capture_groups;
+	/* maximum stack depth, dregex_code_create() uses 100 */
+	unsigned int max_depth;
 };
 
 /* Matches the given regular expression pattern against the subject string.
