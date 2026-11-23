@@ -204,7 +204,100 @@ static void test_mailbox_list_index_unusable_directory(void)
 	test_end();
 }
 
+/* Another process renames a mailbox and then creates one before it has read the
+   mailbox list index again. In between this process reads the index, which
+   makes it refresh the index from the filesystem. */
+static void test_mailbox_list_index_create_after_rename(void)
+{
+	struct test_mail_storage_ctx *storage_ctx;
+	struct mailbox_list *list, *other_list;
+	struct mail_user *other_user;
+
+	test_begin("mailbox list index: mailbox created after another process's rename");
+	storage_ctx = test_user_init(NULL, test_extra);
+	list = storage_ctx->user->namespaces->list;
+	other_user = test_other_process(storage_ctx, test_extra);
+	other_list = other_user->namespaces->list;
+	test_create_box(list, "foo");
+	test_assert_strcmp(test_list_mailboxes(list), "foo");
+
+	test_rename_box(other_list, "foo", "bar");
+	test_allow_list_index_refresh();
+	test_assert_strcmp(test_list_mailboxes(list), "bar");
+
+	test_create_box(other_list, "baz");
+	test_allow_list_index_refresh();
+	test_assert_strcmp(test_list_mailboxes(list), "bar baz");
+
+	mail_user_deinit(&other_user);
+	test_user_deinit(&storage_ctx, NULL);
+	test_end();
+}
+
+/* A process that only noticed a problem with the index doesn't write the flag
+   again while it is set, but one that changed mailboxes does. */
+static void test_mailbox_list_index_refresh_flag_writes(void)
+{
+	struct test_mail_storage_ctx *storage_ctx;
+	struct mailbox_list *list;
+	struct mailbox_list_index *ilist;
+	const char *log_path;
+	struct stat st;
+	off_t size;
+
+	test_begin("mailbox list index: refresh flag writes");
+	storage_ctx = test_user_init(NULL, test_extra);
+	list = storage_ctx->user->namespaces->list;
+	test_create_box(list, "foo");
+	ilist = INDEX_LIST_CONTEXT_REQUIRE(list);
+	log_path = t_strdup_printf("%s.log", ilist->path);
+
+	mailbox_list_index_refresh_after_error(list);
+	test_assert(stat(log_path, &st) == 0);
+	size = st.st_size;
+	/* the flag is set now */
+	mailbox_list_index_refresh_after_error(list);
+	test_assert(stat(log_path, &st) == 0 && st.st_size == size);
+	mailbox_list_index_refresh_later(list);
+	test_assert(stat(log_path, &st) == 0 && st.st_size > size);
+
+	test_user_deinit(&storage_ctx, NULL);
+	test_end();
+}
+
+/* Returns 1 if the process waits for a file lock, 0 if it doesn't start to
+   within a few seconds and -1 if the locks of the system can't be read. */
+static int test_process_waits_for_lock(pid_t pid)
+{
+	const char *pid_str = t_strdup_printf(" %ld ", (long)pid);
+	struct istream *input;
+	const char *line;
+	unsigned int i;
+	int ret = 0;
+
+	for (i = 0; i < 5000 && ret == 0; i++) {
+		input = i_stream_create_file("/proc/locks", IO_BLOCK_SIZE);
+		while ((line = i_stream_read_next_line(input)) != NULL) {
+			/* a lock that is waited for has "->" */
+			if (strstr(line, "-> ") != NULL &&
+			    strstr(line, pid_str) != NULL) {
+				ret = 1;
+				break;
+			}
+		}
+		if (ret == 0 && input->stream_errno != 0)
+			ret = -1;
+		i_stream_unref(&input);
+		if (ret == 0)
+			usleep(2000);
+	}
+	return ret;
+}
+
 enum test_hook_mode {
+	/* the other process removes a mailbox and flags the refresh while this
+	   process reads the mailboxes */
+	TEST_HOOK_MODE_REMOVE_MAILBOX,
 	/* the same, but the other process can't get the lock in time */
 	TEST_HOOK_MODE_LOCK_TIMEOUT,
 };
@@ -296,6 +389,12 @@ test_hook_child(int to_parent_fd, int from_parent_fd)
 		test_hook_child_wait(from_parent_fd);
 	}
 	switch (test_hook.mode) {
+	case TEST_HOOK_MODE_REMOVE_MAILBOX:
+		test_hook_child_send(to_parent_fd, TEST_HOOK_REMOVED);
+		/* this waits for the lock that the parent holds */
+		mailbox_list_index_refresh_later(test_hook.other_list);
+		test_hook_child_send(to_parent_fd, TEST_HOOK_FLAGGED);
+		break;
 	case TEST_HOOK_MODE_LOCK_TIMEOUT:
 		/* this waits for the lock that the parent holds until it
 		   gives up and logs an error */
@@ -359,6 +458,14 @@ static void test_hook_mailbox_allocated(struct mailbox *box)
 	test_hook.to_child_fd = to_child[1];
 
 	switch (test_hook.mode) {
+	case TEST_HOOK_MODE_REMOVE_MAILBOX:
+		/* The child has removed the mailbox and goes on to wait for
+		   the lock that this process holds. This process goes on only
+		   when it does. */
+		c = test_hook_receive(test_hook.from_child_fd);
+		test_assert(c == TEST_HOOK_REMOVED);
+		test_assert(test_process_waits_for_lock(test_hook.child_pid) >= 0);
+		break;
 	case TEST_HOOK_MODE_LOCK_TIMEOUT:
 		/* The child has removed the mailbox, failed to flag the change
 		   and failed to read the mailboxes. This process held the lock
@@ -402,6 +509,14 @@ static void test_mailbox_list_index_hook(enum test_hook_mode mode)
 	test_hook.other_path = t_strdup(path);
 	mailbox_free(&box);
 	switch (mode) {
+	case TEST_HOOK_MODE_REMOVE_MAILBOX:
+		/* The other process flags a refresh that this process hasn't
+		   done yet, and it sees the flag as set. */
+		test_create_box(test_hook.other_list, "foo");
+		test_allow_list_index_refresh();
+		test_assert_strcmp(test_list_mailboxes(test_hook.list), "foo");
+		test_rename_box(test_hook.other_list, "foo", "bar");
+		break;
 	case TEST_HOOK_MODE_LOCK_TIMEOUT:
 		/* The other process has read the index when the flag wasn't
 		   set. Then a third one flags a refresh, which this process
@@ -423,6 +538,11 @@ static void test_mailbox_list_index_hook(enum test_hook_mode mode)
 	test_assert(test_hook.child_pid > 0);
 	if (test_hook.child_pid > 0) {
 		switch (mode) {
+		case TEST_HOOK_MODE_REMOVE_MAILBOX:
+			/* the child has flagged the refresh */
+			c = test_hook_receive(test_hook.from_child_fd);
+			test_assert(c == TEST_HOOK_FLAGGED);
+			break;
 		case TEST_HOOK_MODE_LOCK_TIMEOUT:
 			/* the child may read the mailboxes now */
 			test_hook_parent_send(TEST_HOOK_GO);
@@ -451,6 +571,13 @@ static void test_mailbox_list_index_hook(enum test_hook_mode mode)
 	test_user_deinit(&storage_ctx, &hooks);
 }
 
+static void test_mailbox_list_index_remove_during_refresh(void)
+{
+	test_begin("mailbox list index: mailbox removed by another process during a refresh");
+	test_mailbox_list_index_hook(TEST_HOOK_MODE_REMOVE_MAILBOX);
+	test_end();
+}
+
 static void test_mailbox_list_index_flag_lock_timeout(void)
 {
 	test_begin("mailbox list index: refresh flag can't be written in time");
@@ -462,6 +589,9 @@ int main(int argc, char **argv)
 {
 	void (*const tests[])(void) = {
 		test_mailbox_list_index_unusable_directory,
+		test_mailbox_list_index_create_after_rename,
+		test_mailbox_list_index_refresh_flag_writes,
+		test_mailbox_list_index_remove_during_refresh,
 		test_mailbox_list_index_flag_lock_timeout,
 		NULL
 	};

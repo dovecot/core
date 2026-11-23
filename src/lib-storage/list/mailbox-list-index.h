@@ -265,7 +265,16 @@ bool mailbox_list_index_need_refresh(struct mailbox_list_index *ilist,
 int mailbox_list_index_refresh(struct mailbox_list *list);
 /* Refresh the index regardless of when the last refresh was done. */
 int mailbox_list_index_refresh_force(struct mailbox_list *list);
+/* Request a refresh of the index from the mailboxes in the filesystem, because
+   this process has changed them. The flag that requests it is always written,
+   which waits for the index's log lock if another process is refreshing the
+   index. The refresh is done by the next process that reads the index, or by
+   this process soon. */
 void mailbox_list_index_refresh_later(struct mailbox_list *list);
+/* Like mailbox_list_index_refresh_later(), but for a process that noticed
+   that something is wrong with the index and didn't change anything. The flag
+   is written only if it isn't set. */
+void mailbox_list_index_refresh_after_error(struct mailbox_list *list);
 int mailbox_list_index_handle_corruption(struct mailbox_list *list);
 int mailbox_list_index_set_uncorrupted(struct mailbox_list *list);
 

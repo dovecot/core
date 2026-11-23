@@ -1054,7 +1054,9 @@ static void mailbox_list_index_refresh_timeout(struct mailbox_list *list)
 		mailbox_list_index_refresh_timer_add(list);
 }
 
-void mailbox_list_index_refresh_later(struct mailbox_list *list)
+static void
+mailbox_list_index_refresh_later_full(struct mailbox_list *list,
+				      bool always_write)
 {
 	struct mailbox_list_index *ilist = INDEX_LIST_CONTEXT_REQUIRE(list);
 	struct mailbox_list_index_header new_hdr;
@@ -1071,7 +1073,7 @@ void mailbox_list_index_refresh_later(struct mailbox_list *list)
 		return;
 
 	view = mail_index_view_open(ilist->index);
-	if (!mailbox_list_index_need_refresh(ilist, view)) {
+	if (always_write || !mailbox_list_index_need_refresh(ilist, view)) {
 		new_hdr.refresh_flag = 1;
 
 		trans = mail_index_transaction_begin(view,
@@ -1081,12 +1083,29 @@ void mailbox_list_index_refresh_later(struct mailbox_list *list)
 			&new_hdr.refresh_flag, sizeof(new_hdr.refresh_flag));
 		/* A failure doesn't mean that the index is corrupted. Read the
 		   mailboxes at the next refresh. */
-		if (mail_index_transaction_commit(&trans) < 0)
+		if (mail_index_transaction_commit(&trans) < 0 && always_write)
 			ilist->refresh_flag_unwritten = TRUE;
 	}
 	mail_index_view_close(&view);
 
 	mailbox_list_index_refresh_timer_add(list);
+}
+
+void mailbox_list_index_refresh_later(struct mailbox_list *list)
+{
+	/* The process that refreshes the index holds the index's log lock
+	   from before it reads the mailboxes until it commits the clearing of
+	   the flag, and this commit waits for that lock, so the flag is set
+	   after it has been cleared. The flag can't be left alone because it
+	   looks set: that refresh may have read the mailboxes before this
+	   change. */
+	mailbox_list_index_refresh_later_full(list, TRUE);
+}
+
+void mailbox_list_index_refresh_after_error(struct mailbox_list *list)
+{
+	/* Nothing was changed, so a refresh that is already flagged is enough. */
+	mailbox_list_index_refresh_later_full(list, FALSE);
 }
 
 static int
@@ -1234,7 +1253,7 @@ int mailbox_list_index_view_open(struct mailbox *box, bool require_refreshed,
 	if (ret != 0) {
 		/* error / mailbox has changed. we'll need to sync it. */
 		if (ret < 0)
-			mailbox_list_index_refresh_later(box->list);
+			mailbox_list_index_refresh_after_error(box->list);
 		else {
 			i_assert(reason != NULL);
 			e_debug(box->event,
@@ -1286,7 +1305,7 @@ mailbox_list_index_refresh_if_found(struct mailbox_list *list,
 	     (node->flags & (MAILBOX_LIST_INDEX_FLAG_NONEXISTENT |
 			     MAILBOX_LIST_INDEX_FLAG_NOSELECT)) == 0)) {
 		/* index is out of sync - refresh */
-		mailbox_list_index_refresh_later(list);
+		mailbox_list_index_refresh_after_error(list);
 	}
 	mailbox_list_last_error_pop(list);
 }
@@ -1303,7 +1322,7 @@ static void mailbox_list_index_refresh_if_not_found(struct mailbox_list *list,
 	(void)mailbox_list_index_refresh_force(list);
 	if (mailbox_list_index_lookup(list, name) == NULL) {
 		/* index is out of sync - refresh */
-		mailbox_list_index_refresh_later(list);
+		mailbox_list_index_refresh_after_error(list);
 	}
 	mailbox_list_last_error_pop(list);
 }

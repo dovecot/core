@@ -664,7 +664,7 @@ static int index_list_update_mailbox(struct mailbox *box)
 	/* refresh the mailbox list index once. we can't do this again after
 	   locking, because it could trigger list syncing. */
 	if (mailbox_list_index_refresh(box->list) < 0) {
-		mailbox_list_index_refresh_later(box->list);
+		mailbox_list_index_refresh_after_error(box->list);
 		return 0;
 	}
 
@@ -683,7 +683,7 @@ static int index_list_update_mailbox(struct mailbox *box)
 	mail_index_view_close(&list_view);
 	if (ret <= 0) {
 		if (ret < 0)
-			mailbox_list_index_refresh_later(box->list);
+			mailbox_list_index_refresh_after_error(box->list);
 		return 0;
 	}
 
@@ -705,7 +705,7 @@ static int index_list_update_mailbox(struct mailbox *box)
 	}
 
 	if (!index_list_update_fill_changes(box, list_view, &changes))
-		mailbox_list_index_refresh_later(box->list);
+		mailbox_list_index_refresh_after_error(box->list);
 	else {
 		ilist->updating_status = TRUE;
 		if (index_list_has_changed(box, list_view, &changes))
