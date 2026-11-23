@@ -115,29 +115,30 @@ struct dregex_code *dregex_code_create(void)
 
 static const PCRE2_SPTR empty_str = U"";
 
-/* Convert input into unichars */
-static int convert_to_sptr(const char *input, PCRE2_SPTR *out_r, PCRE2_SIZE *len_r,
+/* Convert input into unichars. The result points into chars, which the
+   caller has initialized and keeps alive for as long as it uses the result. */
+static int convert_to_sptr(const char *input, ARRAY_TYPE(unichars) *chars,
+			   PCRE2_SPTR *out_r, PCRE2_SIZE *len_r,
 			   bool refuse_non_ascii)
 {
 	if (*input == '\0') {
 		*len_r = 0;
 		*out_r = empty_str;
 	}
-	ARRAY_TYPE(unichars) chars;
-	t_array_init(&chars, 128);
 	if (refuse_non_ascii) {
 		/* treat everything as ascii */
 		for (; *input != '\0'; input++) {
 			unichar_t chr = (unsigned char)*input;
-			array_push_back(&chars, &chr);
+			array_push_back(chars, &chr);
 		}
-	} else if (uni_utf8_to_ucs4(input, &chars) < 0)
+	} else if (uni_utf8_to_ucs4(input, chars) < 0) {
 		return -1;
-	*len_r = array_count(&chars);
+	}
+	*len_r = array_count(chars);
 	if (*len_r == 0)
 		*out_r = empty_str;
 	else
-		*out_r = array_idx(&chars, 0);
+		*out_r = array_idx(chars, 0);
 	return 0;
 }
 
@@ -203,9 +204,13 @@ int dregex_code_compile(struct dregex_code *code, const char *pattern,
 		options |= PCRE2_NEVER_UTF;
 
 	T_BEGIN {
+		ARRAY_TYPE(unichars) pattern_chars;
 		PCRE2_SIZE slen;
 		PCRE2_SPTR32 pattern32;
-		if (convert_to_sptr(pattern, &pattern32, &slen, refuse_non_ascii) < 0) {
+
+		t_array_init(&pattern_chars, 128);
+		if (convert_to_sptr(pattern, &pattern_chars, &pattern32, &slen,
+				    refuse_non_ascii) < 0) {
 			errcode = PCRE2_ERROR_BADDATA;
 			code->pat = NULL;
 		} else {
@@ -299,9 +304,12 @@ static int dregex_code_match_int(struct dregex_code *code, const char *subject,
 
 	PCRE2_SIZE slen;
 	PCRE2_SPTR subject32;
+	ARRAY_TYPE(unichars) subject_chars;
 
+	t_array_init(&subject_chars, 128);
 	bool refuse_non_ascii = HAS_ALL_BITS(code->flags, DREGEX_ASCII_ONLY);
-	if (convert_to_sptr(subject, &subject32, &slen, refuse_non_ascii) < 0)
+	if (convert_to_sptr(subject, &subject_chars, &subject32, &slen,
+			    refuse_non_ascii) < 0)
 		return handle_error(PCRE2_ERROR_BADDATA, error_r);
 
 	/* Empty string is not a match */
@@ -390,13 +398,18 @@ int dregex_code_replace_full(struct dregex_code *code,
 				HAS_ALL_BITS(code->flags, DREGEX_ASCII_ONLY);
 
 	T_BEGIN do {
+		ARRAY_TYPE(unichars) subject_chars, replacement_chars;
 		PCRE2_SIZE slen;
 		PCRE2_SPTR subject32;
 		PCRE2_SIZE rlen;
 		PCRE2_SPTR replacement32;
 
-		if (convert_to_sptr(subject, &subject32, &slen, refuse_non_ascii) < 0 ||
-		    convert_to_sptr(replacement, &replacement32, &rlen, refuse_non_ascii) < 0) {
+		t_array_init(&subject_chars, 128);
+		t_array_init(&replacement_chars, 128);
+		if (convert_to_sptr(subject, &subject_chars, &subject32, &slen,
+				    refuse_non_ascii) < 0 ||
+		    convert_to_sptr(replacement, &replacement_chars,
+				    &replacement32, &rlen, refuse_non_ascii) < 0) {
 			ret = PCRE2_ERROR_BADDATA;
 			break;
 		}
