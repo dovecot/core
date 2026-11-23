@@ -16,6 +16,7 @@
 #include "mailbox-list-iter.h"
 #include "mailbox-list-notify.h"
 #include "list/mailbox-list-index.h"
+#include "list/mailbox-list-index-sync.h"
 #include "test-mail-storage-common.h"
 
 #include <fcntl.h>
@@ -231,6 +232,49 @@ static void test_mailbox_list_index_create_after_rename(void)
 
 	mail_user_deinit(&other_user);
 	test_user_deinit(&storage_ctx, NULL);
+	test_end();
+}
+
+/* A refresh of the index that doesn't read the mailboxes must not clear the
+   flag that another process has set for its change. One is the refresh of a
+   process that is in the first sync of its index and has
+   mailbox_list_index_very_dirty_syncs=yes, which reads the mailboxes only if
+   the flag was set when it looked, without the lock. The other is
+   mailbox_list_index_set_uncorrupted(). */
+static void test_mailbox_list_index_unread_changes(void)
+{
+	static const char *const very_dirty_extra[] = {
+		"mail_uid=", "mail_gid=",
+		"mailbox_list_index_very_dirty_syncs=yes", NULL
+	};
+	struct test_mail_storage_ctx *storage_ctx;
+	struct mailbox_list *list, *other_list;
+	struct mail_user *other_user;
+	unsigned int i;
+
+	test_begin("mailbox list index: changes that haven't been read are kept");
+	for (i = 0; i < 2; i++) {
+		storage_ctx = test_user_init(NULL, very_dirty_extra);
+		list = storage_ctx->user->namespaces->list;
+		other_user = test_other_process(storage_ctx, test_extra);
+		other_list = other_user->namespaces->list;
+		test_create_box(list, "foo");
+		test_assert_strcmp(test_list_mailboxes(list), "foo");
+
+		test_rename_box(other_list, "foo", "bar");
+		if (i == 0) {
+			test_assert(mailbox_list_index_set_uncorrupted(list) == 0);
+		} else {
+			/* the flag wasn't set yet when this process looked at it
+			   to decide if it needs to read the mailboxes */
+			test_assert(mailbox_list_index_sync(list, FALSE) == 0);
+		}
+		test_allow_list_index_refresh();
+		test_assert_idx(strcmp(test_list_mailboxes(list), "bar") == 0, i);
+
+		mail_user_deinit(&other_user);
+		test_user_deinit(&storage_ctx, NULL);
+	}
 	test_end();
 }
 
@@ -590,6 +634,7 @@ int main(int argc, char **argv)
 	void (*const tests[])(void) = {
 		test_mailbox_list_index_unusable_directory,
 		test_mailbox_list_index_create_after_rename,
+		test_mailbox_list_index_unread_changes,
 		test_mailbox_list_index_refresh_flag_writes,
 		test_mailbox_list_index_remove_during_refresh,
 		test_mailbox_list_index_flag_lock_timeout,

@@ -203,6 +203,12 @@ mailbox_list_index_sync_names(struct mailbox_list_index_sync_context *ctx)
 
 	hdr_buf = buffer_create_dynamic(default_pool, 1024);
 	buffer_append_zero(hdr_buf, sizeof(struct mailbox_list_index_header));
+	if (!ctx->scanned && mailbox_list_index_need_refresh(ilist, ctx->view)) {
+		/* the mailboxes that the flag is for weren't read */
+		struct mailbox_list_index_header *hdr =
+			buffer_get_modifiable_data(hdr_buf, NULL);
+		hdr->refresh_flag = 1;
+	}
 
 	/* add existing names to header (with deduplication) */
 	struct mailbox_list_index_header2 hdr2 = { 0, };
@@ -443,6 +449,7 @@ mailbox_list_index_sync_list(struct mailbox_list_index_sync_context *sync_ctx)
 	/* successfully listed everything, expunge any unseen mailboxes */
 	sync_expunge_nonexistent(sync_ctx, sync_ctx->ilist->mailbox_tree);
 	sync_ctx->ilist->index_created = FALSE;
+	sync_ctx->scanned = TRUE;
 	return 0;
 }
 
@@ -451,12 +458,14 @@ mailbox_list_index_sync_update_hdr(struct mailbox_list_index_sync_context *sync_
 {
 	if (sync_ctx->orig_highest_name_id != sync_ctx->ilist->highest_name_id ||
 	    sync_ctx->ilist->corrupted_names_or_parents) {
-		/* new names added. this implicitly resets refresh flag */
+		/* new names added. this resets the refresh flag unless the
+		   mailboxes weren't read */
 		T_BEGIN {
 			mailbox_list_index_sync_names(sync_ctx);
 		} T_END;
 		sync_ctx->ilist->corrupted_names_or_parents = FALSE;
-	} else if (mailbox_list_index_need_refresh(sync_ctx->ilist,
+	} else if (sync_ctx->scanned &&
+		   mailbox_list_index_need_refresh(sync_ctx->ilist,
 						   sync_ctx->view)) {
 		/* we're synced, reset refresh flag */
 		struct mailbox_list_index_header new_hdr;
@@ -562,6 +571,11 @@ int mailbox_list_index_sync(struct mailbox_list *list, bool refresh)
 	if (mailbox_list_index_sync_begin(list, &sync_ctx) < 0)
 		return -1;
 
+	/* The flag was read without the lock, so it may have been set after
+	   that. Reading the mailboxes also clears it, so don't clear a flag
+	   that was set by a change that hasn't been read. */
+	if (mailbox_list_index_need_refresh(sync_ctx->ilist, sync_ctx->view))
+		refresh = TRUE;
 	if (!sync_ctx->ilist->has_backing_store) {
 		/* no backing store - we have nothing to sync to */
 	} else if (refresh ||

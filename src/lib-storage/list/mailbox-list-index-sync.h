@@ -15,6 +15,9 @@ struct mailbox_list_index_sync_context {
 	struct mail_index_transaction *trans;
 
 	bool syncing_list:1;
+	/* The mailboxes were read from the filesystem and the index was
+	   updated to match them. */
+	bool scanned:1;
 };
 
 int mailbox_list_index_sync_begin(struct mailbox_list *list,
