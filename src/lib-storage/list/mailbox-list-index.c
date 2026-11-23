@@ -1044,7 +1044,8 @@ void mailbox_list_index_refresh_later(struct mailbox_list *list)
 	if (!ilist->has_backing_store)
 		return;
 
-	(void)mailbox_list_index_index_open(list);
+	if (mailbox_list_index_index_open(list) < 0)
+		return;
 
 	view = mail_index_view_open(ilist->index);
 	if (!mailbox_list_index_need_refresh(ilist, view)) {

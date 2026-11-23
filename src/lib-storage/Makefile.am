@@ -144,6 +144,7 @@ test_programs = \
 	test-mailbox-get \
 	test-mailbox-guid-cache \
 	test-mailbox-list \
+	test-mailbox-list-index \
 	test-index
 
 test_libs = \
@@ -194,6 +195,10 @@ test_mail_storage_corruption_DEPENDENCIES = libstorage.la $(LIBDOVECOT_DEPS)
 test_mailbox_list_SOURCES = test-mailbox-list.c
 test_mailbox_list_LDADD = libstorage.la $(LIBDOVECOT)
 test_mailbox_list_DEPENDENCIES = libstorage.la $(LIBDOVECOT_DEPS)
+
+test_mailbox_list_index_SOURCES = test-mailbox-list-index.c
+test_mailbox_list_index_LDADD = libstorage.la $(LIBDOVECOT)
+test_mailbox_list_index_DEPENDENCIES = libstorage.la $(LIBDOVECOT_DEPS)
 
 test_index_SOURCES = index/test-index.c
 test_index_LDADD = libstorage.la $(LIBDOVECOT)

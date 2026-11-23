@@ -148,7 +148,10 @@ int mailbox_list_index_notify_init(struct mailbox_list *list,
 		return -1;
 	}
 
-	(void)mailbox_list_index_refresh(list);
+	if (mailbox_list_index_refresh(list) < 0 && !ilist->opened) {
+		/* the index can't be opened, so there is nothing to watch */
+		return -1;
+	}
 
 	inotify = i_new(struct mailbox_list_notify_index, 1);
 	inotify->notify.list = list;
