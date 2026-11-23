@@ -345,6 +345,7 @@ check_groups(const ARRAY_TYPE(const_string) *groups,
 
 static void test_dregex_code_match_groups(void)
 {
+	const char *const no_groups[] = { NULL };
 	const char *const basic[] = {
 		"aaa-bb-ddd", "aaa", "bb", "", "ddd", NULL
 	};
@@ -382,6 +383,9 @@ static void test_dregex_code_match_groups(void)
 		{ "(\xc3\xa4)-(.+)", "\xc3\xa4-\xe2\x82\xac\xe2\x82\xac", 0, 1,
 		  utf8, NULL },
 		{ "<(.+)>", str_c(subject), 0, 1, long_groups, NULL },
+		{ "x(a+)", "yyy", 0, 0, no_groups, NULL },
+		{ "(", "x", 0, -1, no_groups, "missing closing parenthesis" },
+		{ "a", "\xff", 0, -1, no_groups, "bad data value" },
 	};
 	struct dregex_code *code = dregex_code_create();
 
