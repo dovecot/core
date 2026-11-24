@@ -1288,9 +1288,9 @@ static void mailbox_list_index_refresh_if_not_found(struct mailbox_list *list,
 }
 
 /* A RENAME may have left the old mailbox's node in the index with only a
-   refresh pending. Refresh before CREATE uses the name again, or the next
-   refresh finds the name existing again and keeps the old node with the old
-   mailbox's GUID. */
+   refresh pending. Refresh before CREATE or RENAME uses the name again, or
+   the next refresh finds the name existing again and keeps the old node with
+   the old mailbox's GUID. */
 static void mailbox_list_index_refresh_if_pending(struct mailbox_list *list,
 						  const char *name)
 {
@@ -1398,6 +1398,7 @@ mailbox_list_index_rename_mailbox(struct mailbox_list *oldlist,
 {
 	struct mailbox_list_index *oldilist = INDEX_LIST_CONTEXT_REQUIRE(oldlist);
 
+	mailbox_list_index_refresh_if_pending(newlist, newname);
 	if (oldilist->module_ctx.super.rename_mailbox(oldlist, oldname,
 						      newlist, newname) < 0) {
 		if (mailbox_list_get_last_mail_error(oldlist) == MAIL_ERROR_NOTFOUND)

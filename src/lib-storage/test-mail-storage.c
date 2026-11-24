@@ -815,6 +815,72 @@ static void test_mailbox_rename_create_guid(void)
 	test_end();
 }
 
+static void test_mailbox_rename_ns_refill_guid(void)
+{
+	struct test_mail_storage_ctx *ctx = test_mail_storage_init();
+	const char *const ns2[] = {
+		"namespace+=subspace",
+		"namespace/subspace/separator=/",
+		"namespace/subspace/prefix=SubSpace/",
+		"namespace/subspace/mail_path=~/subspace",
+		"mailbox_list_index=yes",
+		NULL
+	};
+	const struct test_mail_storage_settings set = {
+		.driver = "sdbox",
+		.hierarchy_sep = "/",
+		.extra_input = ns2,
+	};
+	const struct test_mail_storage_settings reopen_set = {
+		.driver = "sdbox",
+		.hierarchy_sep = "/",
+		.extra_input = ns2,
+		.keep_home = TRUE,
+	};
+	struct mail_namespace *ns;
+	struct mailbox *box, *dest;
+	guid_128_t guid_c1, guid_c2;
+
+	test_begin("mailbox RENAME from another namespace to a renamed name");
+	test_mail_storage_init_user(ctx, &set);
+	ns = mail_namespace_find_inbox(ctx->user->namespaces);
+
+	/* CREATE c1, CREATE SubSpace/x, RENAME c1 c2, RENAME SubSpace/x c1
+	   without a list index refresh between them */
+	box = mailbox_alloc(ns->list, "c1", 0);
+	test_assert_cmp(mailbox_create(box, NULL, FALSE), ==, 0);
+	mailbox_free(&box);
+	struct mail_namespace *ns_sub =
+		mail_namespace_find_prefix(ctx->user->namespaces, "SubSpace/");
+	box = mailbox_alloc(ns_sub->list, "SubSpace/x", 0);
+	test_assert_cmp(mailbox_create(box, NULL, FALSE), ==, 0);
+	mailbox_free(&box);
+
+	box = mailbox_alloc(ns->list, "c1", 0);
+	dest = mailbox_alloc(ns->list, "c2", 0);
+	test_assert_cmp(mailbox_rename(box, dest), ==, 0);
+	mailbox_free(&dest);
+	mailbox_free(&box);
+	box = mailbox_alloc(ns_sub->list, "SubSpace/x", 0);
+	dest = mailbox_alloc(ns->list, "c1", 0);
+	test_assert_cmp(mailbox_rename(box, dest), ==, 0);
+	mailbox_free(&dest);
+	mailbox_free(&box);
+
+	test_mail_storage_deinit_user(ctx);
+	test_mail_storage_init_user(ctx, &reopen_set);
+	ns = mail_namespace_find_inbox(ctx->user->namespaces);
+	test_mailbox_get_guid(ns, "c1", guid_c1);
+	test_mailbox_get_guid(ns, "c2", guid_c2);
+	test_assert(!guid_128_is_empty(guid_c1));
+	test_assert(!guid_128_is_empty(guid_c2));
+	test_assert(!guid_128_equals(guid_c1, guid_c2));
+
+	test_mail_storage_deinit_user(ctx);
+	test_mail_storage_deinit(&ctx);
+	test_end();
+}
+
 static void test_mail_parse_human_timestamp(void)
 {
 	int ret;
@@ -898,6 +964,7 @@ int main(int argc, char **argv)
 		test_mailbox_invalid_utf8_name,
 		test_subscriptions_invalid_utf8,
 		test_mailbox_rename_create_guid,
+		test_mailbox_rename_ns_refill_guid,
 		test_mail_parse_human_timestamp,
 		test_mail_parse_human_timestamp_time_interval,
 		test_mail_parse_human_timestamp_fail,
