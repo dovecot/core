@@ -244,8 +244,18 @@ static void test_var_expand_builtin_filters(void) {
 		/* regexp */
 		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '$2 $1')}", .out = "world hello" },
 		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '\\\\2 \\\\1')}", .out = "world hello" },
+		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '\\\\')}", .out = "\\" },
+		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '\\\\z')}", .out = "\\z" },
+		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '')}", .out = "" },
 		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '\\\\\\\\2 \\\\\\\\1')}", .out = "\\2 \\1" },
 		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '\\\\\\\\\\\\2 \\\\\\\\\\\\1')}", .out = "\\world \\hello" },
+		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '[\\\\0]')}", .out = "[hello world]" },
+		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '\\\\11')}", .out = "hello1" },
+		{ .in = "%{literal('abcdefghijkl') | regexp('(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)', '\\\\10')}", .out = "a0" },
+		{ .in = "%{literal('abcdefghijkl') | regexp('(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)', '\\\\9\\\\1')}", .out = "ia" },
+		{ .in = "%{literal('a') | regexp('(a)|(b)', '\\\\1')}", .out = "a" },
+		{ .in = "%{literal('a') | regexp('(a)|(b)', '\\\\2')}", .out = "regexp: requested value is not set", .ret = -1 },
+		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '\\\\3')}", .out = "regexp: unknown substring", .ret = -1 },
 #endif
 		/* index */
 		{ .in = "%{user | index('@',0)}", .out = "user", .ret = 0 },

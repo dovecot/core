@@ -775,8 +775,7 @@ static const char *fix_replacement_pattern(const char *pattern)
 	while ((p1 = strchr(p0, '\\')) != NULL) {
 		str_append_data(dest, p0, p1 - p0);
 		if (i_isdigit(p1[1])) {
-			str_append_c(dest, '$');
-			str_append_c(dest, p1[1]);
+			str_printfa(dest, "${%c}", p1[1]);
 			p1 += 2;
 		} else if (p1[1] == '\\') {
 			str_append_c(dest, '\\');
