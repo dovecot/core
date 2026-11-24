@@ -1287,6 +1287,36 @@ static void mailbox_list_index_refresh_if_not_found(struct mailbox_list *list,
 	mailbox_list_last_error_pop(list);
 }
 
+/* A RENAME may have left the old mailbox's node in the index with only a
+   refresh pending. Refresh before CREATE uses the name again, or the next
+   refresh finds the name existing again and keeps the old node with the old
+   mailbox's GUID. */
+static void mailbox_list_index_refresh_if_pending(struct mailbox_list *list,
+						  const char *name)
+{
+	struct mailbox_list_index *ilist = INDEX_LIST_CONTEXT_REQUIRE(list);
+	struct mail_index_view *view;
+	bool refresh = FALSE;
+
+	if (!ilist->has_backing_store || ilist->syncing)
+		return;
+
+	mailbox_list_last_error_push(list);
+	if (mailbox_list_index_index_open(list) == 0 &&
+	    mail_index_refresh(ilist->index) == 0) {
+		view = mail_index_view_open(ilist->index);
+		/* Resync only if the name has a node. A full resync on every
+		   CREATE would be expensive. */
+		refresh = mailbox_list_index_need_refresh(ilist, view) &&
+			(mailbox_list_index_parse(list, view, FALSE) < 0 ||
+			 mailbox_list_index_lookup(list, name) != NULL);
+		mail_index_view_close(&view);
+	}
+	if (refresh)
+		(void)mailbox_list_index_refresh_force(list);
+	mailbox_list_last_error_pop(list);
+}
+
 static int mailbox_list_index_open_mailbox(struct mailbox *box)
 {
 	struct index_list_mailbox *ibox = INDEX_LIST_STORAGE_CONTEXT(box);
@@ -1306,6 +1336,7 @@ mailbox_list_index_create_mailbox(struct mailbox *box,
 {
 	struct index_list_mailbox *ibox = INDEX_LIST_STORAGE_CONTEXT(box);
 
+	mailbox_list_index_refresh_if_pending(box->list, box->name);
 	if (ibox->module_ctx.super.create_box(box, update, directory) < 0) {
 		if (mailbox_get_last_mail_error(box) == MAIL_ERROR_EXISTS)
 			mailbox_list_index_refresh_if_not_found(box->list, box->name);

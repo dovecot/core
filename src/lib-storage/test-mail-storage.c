@@ -750,6 +750,71 @@ static void test_subscriptions_invalid_utf8(void)
 	test_end();
 }
 
+static void test_mailbox_get_guid(struct mail_namespace *ns,
+				  const char *vname, guid_128_t guid_r)
+{
+	struct mailbox *box = mailbox_alloc(ns->list, vname, 0);
+	struct mailbox_metadata metadata;
+
+	if (mailbox_get_metadata(box, MAILBOX_METADATA_GUID, &metadata) < 0) {
+		test_failed(t_strdup_printf("mailbox_get_metadata(%s) failed",
+					    vname));
+		guid_128_empty(guid_r);
+	} else {
+		memcpy(guid_r, metadata.guid, GUID_128_SIZE);
+	}
+	mailbox_free(&box);
+}
+
+static void test_mailbox_rename_create_guid(void)
+{
+	struct test_mail_storage_ctx *ctx = test_mail_storage_init();
+	const char *const input[] = { "mailbox_list_index=yes", NULL };
+	const struct test_mail_storage_settings set = {
+		.driver = "sdbox",
+		.extra_input = input,
+	};
+	const struct test_mail_storage_settings reopen_set = {
+		.driver = "sdbox",
+		.extra_input = input,
+		.keep_home = TRUE,
+	};
+	struct mail_namespace *ns;
+	struct mailbox *box, *dest;
+	guid_128_t guid_p, guid_q;
+
+	test_begin("mailbox CREATE after RENAME gets a new GUID");
+	test_mail_storage_init_user(ctx, &set);
+	ns = mail_namespace_find_inbox(ctx->user->namespaces);
+
+	/* CREATE p, RENAME p q, CREATE p without a list index refresh
+	   between them */
+	box = mailbox_alloc(ns->list, "p", 0);
+	test_assert_cmp(mailbox_create(box, NULL, FALSE), ==, 0);
+	dest = mailbox_alloc(ns->list, "q", 0);
+	test_assert_cmp(mailbox_rename(box, dest), ==, 0);
+	mailbox_free(&dest);
+	mailbox_free(&box);
+	box = mailbox_alloc(ns->list, "p", 0);
+	test_assert_cmp(mailbox_create(box, NULL, FALSE), ==, 0);
+	mailbox_free(&box);
+
+	/* the GUIDs come from the mailbox list index without opening
+	   the mailboxes */
+	test_mail_storage_deinit_user(ctx);
+	test_mail_storage_init_user(ctx, &reopen_set);
+	ns = mail_namespace_find_inbox(ctx->user->namespaces);
+	test_mailbox_get_guid(ns, "p", guid_p);
+	test_mailbox_get_guid(ns, "q", guid_q);
+	test_assert(!guid_128_is_empty(guid_p));
+	test_assert(!guid_128_is_empty(guid_q));
+	test_assert(!guid_128_equals(guid_p, guid_q));
+
+	test_mail_storage_deinit_user(ctx);
+	test_mail_storage_deinit(&ctx);
+	test_end();
+}
+
 static void test_mail_parse_human_timestamp(void)
 {
 	int ret;
@@ -832,6 +897,7 @@ int main(int argc, char **argv)
 		test_mailbox_list_mbox,
 		test_mailbox_invalid_utf8_name,
 		test_subscriptions_invalid_utf8,
+		test_mailbox_rename_create_guid,
 		test_mail_parse_human_timestamp,
 		test_mail_parse_human_timestamp_time_interval,
 		test_mail_parse_human_timestamp_fail,
