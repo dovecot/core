@@ -542,7 +542,7 @@ int dbox_file_append_commit(struct dbox_file_append_context **_ctx)
 		o_stream_close(ctx->output);
 		if (ftruncate(ctx->file->fd, ctx->last_checkpoint_offset) < 0) {
 			dbox_file_set_syscall_error(ctx->file, "ftruncate()");
-			return -1;
+			ret = -1;
 		}
 	}
 	o_stream_unref(&ctx->output);

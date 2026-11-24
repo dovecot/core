@@ -134,6 +134,7 @@ libstorage_la_LIBADD = $(shlibs)
 libstorage_la_DEPENDENCIES = $(shlibs)
 
 test_programs = \
+	test-dbox-file-append \
 	test-mail-autoexpunge \
 	test-mail-search-args-imap \
 	test-mail-search-args-simplify \
@@ -164,6 +165,14 @@ test_mailbox_get_DEPENDENCIES = $(noinst_LTLIBRARIES) $(test_libs)
 test_mail_SOURCES = test-mail.c
 test_mail_LDADD = libstorage.la $(LIBDOVECOT)
 test_mail_DEPENDENCIES = libstorage.la $(LIBDOVECOT_DEPS)
+
+test_dbox_file_append_CPPFLAGS = $(AM_CPPFLAGS) \
+	-I$(top_srcdir)/src/lib-storage/index \
+	-I$(top_srcdir)/src/lib-storage/index/dbox-common \
+	-I$(top_srcdir)/src/lib-storage/index/dbox-single
+test_dbox_file_append_SOURCES = test-dbox-file-append.c
+test_dbox_file_append_LDADD = libstorage.la $(LIBDOVECOT)
+test_dbox_file_append_DEPENDENCIES = libstorage.la $(LIBDOVECOT_DEPS)
 
 test_mail_autoexpunge_SOURCES = test-mail-autoexpunge.c
 test_mail_autoexpunge_LDADD = libstorage.la $(LIBDOVECOT)
