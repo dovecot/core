@@ -359,6 +359,8 @@ sync_clear_mailbox_cache(struct mailbox_list_index_sync_context *sync_ctx,
 	if (data == NULL)
 		return;
 	memcpy(&rec, data, sizeof(rec));
+	if (guid_128_is_empty(rec.guid) && rec.uid_validity == 0)
+		return;
 	rec.uid_validity = 0;
 	i_zero(&rec.guid);
 	mail_index_update_ext(sync_ctx->trans, seq, sync_ctx->ilist->ext_id,
@@ -370,6 +372,9 @@ mailbox_list_index_sync_list(struct mailbox_list_index_sync_context *sync_ctx)
 {
 	struct mailbox_list_iterate_context *iter;
 	const struct mailbox_info *info;
+	const enum mailbox_list_index_flags unselectable =
+		MAILBOX_LIST_INDEX_FLAG_NONEXISTENT |
+		MAILBOX_LIST_INDEX_FLAG_NOSELECT;
 	enum mailbox_list_index_flags flags;
 	enum mailbox_list_iter_flags iter_flags;
 	const char *patterns[2];
@@ -416,6 +421,8 @@ mailbox_list_index_sync_list(struct mailbox_list_index_sync_context *sync_ctx)
 		} else {
 			seq = mailbox_list_index_sync_name(sync_ctx, name,
 							   &node, &created);
+			if (!created && (flags & unselectable) != 0)
+				sync_clear_mailbox_cache(sync_ctx, seq);
 			node->flags = flags | MAILBOX_LIST_INDEX_FLAG_SYNC_EXISTS;
 			mail_index_update_flags(sync_ctx->trans, seq,
 						MODIFY_REPLACE,

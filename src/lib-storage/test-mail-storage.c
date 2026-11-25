@@ -5,6 +5,8 @@
 #include "write-full.h"
 #include "mail-namespace.h"
 #include "mailbox-list-iter.h"
+#include "mail-index.h"
+#include "list/mailbox-list-index.h"
 #include "test-common.h"
 #include "test-dir.h"
 #include "master-service.h"
@@ -881,6 +883,199 @@ static void test_mailbox_rename_ns_refill_guid(void)
 	test_end();
 }
 
+static void test_mailbox_create_name(struct mail_namespace *ns,
+				     const char *vname)
+{
+	struct mailbox *box = mailbox_alloc(ns->list, vname, 0);
+
+	test_assert_cmp(mailbox_create(box, NULL, FALSE), ==, 0);
+	mailbox_free(&box);
+}
+
+static void test_mailbox_rename_name(struct mail_namespace *ns,
+				     const char *old_vname,
+				     const char *new_vname)
+{
+	struct mailbox *box = mailbox_alloc(ns->list, old_vname, 0);
+	struct mailbox *dest = mailbox_alloc(ns->list, new_vname, 0);
+
+	test_assert_cmp(mailbox_rename(box, dest), ==, 0);
+	mailbox_free(&dest);
+	mailbox_free(&box);
+}
+
+/* Reopen the user and list the mailboxes to sync the list index */
+static struct mail_namespace *
+test_mailbox_list_reopen_sync(struct test_mail_storage_ctx *ctx,
+			      const struct test_mail_storage_settings *set)
+{
+	struct mailbox_list_iterate_context *iter;
+	struct mail_namespace *ns;
+
+	test_mail_storage_deinit_user(ctx);
+	test_mail_storage_init_user(ctx, set);
+	ns = mail_namespace_find_inbox(ctx->user->namespaces);
+	iter = mailbox_list_iter_init(ns->list, "*", 0);
+	while (mailbox_list_iter_next(iter) != NULL) ;
+	test_assert(mailbox_list_iter_deinit(&iter) == 0);
+	return ns;
+}
+
+static void test_mailbox_assert_no_guid(struct mail_namespace *ns,
+					const char *vname)
+{
+	struct mailbox *box = mailbox_alloc(ns->list, vname, 0);
+	struct mailbox_metadata metadata;
+
+	test_assert(mailbox_get_metadata(box, MAILBOX_METADATA_GUID,
+					 &metadata) < 0);
+	test_assert(mailbox_get_last_mail_error(box) == MAIL_ERROR_NOTFOUND);
+	mailbox_free(&box);
+}
+
+static void
+test_mailbox_list_index_lookup_rec(struct mailbox_list *list,
+				   struct mail_index_view *view,
+				   const char *name, uint32_t *seq_r,
+				   struct mailbox_list_index_record *rec_r)
+{
+	struct mailbox_list_index *ilist = INDEX_LIST_CONTEXT_REQUIRE(list);
+	struct mailbox_list_index_node *node;
+	const void *data;
+	bool expunged;
+
+	node = mailbox_list_index_lookup(list, name);
+	i_assert(node != NULL);
+	if (!mail_index_lookup_seq(view, node->uid, seq_r))
+		i_unreached();
+	mail_index_lookup_ext(view, *seq_r, ilist->ext_id, &data, &expunged);
+	i_assert(data != NULL);
+	memcpy(rec_r, data, sizeof(*rec_r));
+}
+
+/* Check the GUID in the list index record. mailbox_get_metadata() would
+   fall back to the storage if the record had lost it. */
+static void
+test_mailbox_list_index_assert_guid(struct mailbox_list *list,
+				    const char *name, const guid_128_t guid)
+{
+	struct mailbox_list_index *ilist = INDEX_LIST_CONTEXT_REQUIRE(list);
+	struct mailbox_list_index_record rec;
+	struct mail_index_view *view;
+	uint32_t seq;
+
+	view = mail_index_view_open(ilist->index);
+	test_mailbox_list_index_lookup_rec(list, view, name, &seq, &rec);
+	test_assert(guid_128_equals(rec.guid, guid));
+	mail_index_view_close(&view);
+}
+
+static void test_mailbox_rename_create_child_guid(void)
+{
+	struct test_mail_storage_ctx *ctx = test_mail_storage_init();
+	const char *const input[] = { "mailbox_list_index=yes", NULL };
+	const struct test_mail_storage_settings set = {
+		.driver = "sdbox",
+		.hierarchy_sep = "/",
+		.extra_input = input,
+	};
+	const struct test_mail_storage_settings reopen_set = {
+		.driver = "sdbox",
+		.hierarchy_sep = "/",
+		.extra_input = input,
+		.keep_home = TRUE,
+	};
+	struct mail_namespace *ns;
+	guid_128_t guid_a;
+
+	test_begin("mailbox CREATE of a child after RENAME drops parent's GUID");
+	test_mail_storage_init_user(ctx, &set);
+	ns = mail_namespace_find_inbox(ctx->user->namespaces);
+
+	/* CREATE a, RENAME a b, CREATE a/c leaves a as a non-selectable
+	   parent directory */
+	test_mailbox_create_name(ns, "a");
+	test_mailbox_get_guid(ns, "a", guid_a);
+	test_mailbox_rename_name(ns, "a", "b");
+	test_mailbox_create_name(ns, "a/c");
+
+	ns = test_mailbox_list_reopen_sync(ctx, &reopen_set);
+	test_mailbox_list_index_assert_guid(ns->list, "b", guid_a);
+	/* a has no GUID, it isn't a mailbox */
+	test_mailbox_assert_no_guid(ns, "a");
+
+	test_mail_storage_deinit_user(ctx);
+	test_mail_storage_deinit(&ctx);
+	test_end();
+}
+
+static void
+test_mailbox_list_index_copy_guid(struct mailbox_list *list,
+				  const char *src_name, const char *dest_name)
+{
+	struct mailbox_list_index *ilist = INDEX_LIST_CONTEXT_REQUIRE(list);
+	struct mailbox_list_index_record src_rec, dest_rec;
+	struct mail_index_view *view;
+	struct mail_index_transaction *trans;
+	uint32_t src_seq, dest_seq;
+
+	view = mail_index_view_open(ilist->index);
+	test_mailbox_list_index_lookup_rec(list, view, src_name,
+					   &src_seq, &src_rec);
+	test_mailbox_list_index_lookup_rec(list, view, dest_name,
+					   &dest_seq, &dest_rec);
+
+	dest_rec.uid_validity = src_rec.uid_validity;
+	memcpy(dest_rec.guid, src_rec.guid, sizeof(dest_rec.guid));
+	trans = mail_index_transaction_begin(view,
+		MAIL_INDEX_TRANSACTION_FLAG_EXTERNAL);
+	mail_index_update_ext(trans, dest_seq, ilist->ext_id, &dest_rec, NULL);
+	test_assert(mail_index_transaction_commit(&trans) == 0);
+	mail_index_view_close(&view);
+}
+
+static void test_mailbox_list_index_repair_stale_guid(void)
+{
+	struct test_mail_storage_ctx *ctx = test_mail_storage_init();
+	const char *const input[] = { "mailbox_list_index=yes", NULL };
+	const struct test_mail_storage_settings set = {
+		.driver = "sdbox",
+		.hierarchy_sep = "/",
+		.extra_input = input,
+	};
+	const struct test_mail_storage_settings reopen_set = {
+		.driver = "sdbox",
+		.hierarchy_sep = "/",
+		.extra_input = input,
+		.keep_home = TRUE,
+	};
+	struct mail_namespace *ns;
+	guid_128_t guid_a, guid;
+
+	test_begin("mailbox list index sync drops stale GUID of a directory");
+	test_mail_storage_init_user(ctx, &set);
+	ns = mail_namespace_find_inbox(ctx->user->namespaces);
+	test_mailbox_create_name(ns, "a");
+	test_mailbox_get_guid(ns, "a", guid_a);
+	test_mailbox_rename_name(ns, "a", "b");
+	test_mailbox_create_name(ns, "a/c");
+	ns = test_mailbox_list_reopen_sync(ctx, &reopen_set);
+
+	/* put b's GUID back into the record of the non-selectable a, as
+	   older versions left it */
+	test_mailbox_list_index_copy_guid(ns->list, "b", "a");
+	test_mailbox_get_guid(ns, "a", guid);
+	test_assert(guid_128_equals(guid, guid_a));
+
+	ns = test_mailbox_list_reopen_sync(ctx, &reopen_set);
+	test_mailbox_list_index_assert_guid(ns->list, "b", guid_a);
+	test_mailbox_assert_no_guid(ns, "a");
+
+	test_mail_storage_deinit_user(ctx);
+	test_mail_storage_deinit(&ctx);
+	test_end();
+}
+
 static void test_mail_parse_human_timestamp(void)
 {
 	int ret;
@@ -965,6 +1160,8 @@ int main(int argc, char **argv)
 		test_subscriptions_invalid_utf8,
 		test_mailbox_rename_create_guid,
 		test_mailbox_rename_ns_refill_guid,
+		test_mailbox_rename_create_child_guid,
+		test_mailbox_list_index_repair_stale_guid,
 		test_mail_parse_human_timestamp,
 		test_mail_parse_human_timestamp_time_interval,
 		test_mail_parse_human_timestamp_fail,
