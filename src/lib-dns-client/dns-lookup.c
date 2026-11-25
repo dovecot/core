@@ -181,9 +181,26 @@ dns_lookup_async_finish(struct dns_lookup *lookup,
 	}
 }
 
+static void dns_lookups_fail(struct dns_lookup *lookup, const char *error)
+{
+	struct dns_lookup *next;
+
+	while (lookup != NULL) {
+		next = lookup->next;
+
+		i_zero(&lookup->result);
+		lookup->result.ret = EAI_FAIL;
+		lookup->result.error = error;
+
+		dns_lookup_callback(lookup);
+		dns_lookup_free(&lookup);
+		lookup = next;
+	}
+}
+
 static void dns_client_disconnect(struct dns_client *client, const char *error)
 {
-	struct dns_lookup *lookup, *next;
+	struct dns_lookup *lookup;
 
 	if (client->connected) {
 		timeout_remove(&client->to_idle);
@@ -196,17 +213,7 @@ static void dns_client_disconnect(struct dns_client *client, const char *error)
 	lookup = client->head;
 	client->head = NULL;
 	client->tail = NULL;
-	while (lookup != NULL) {
-		next = lookup->next;
-
-		i_zero(&lookup->result);
-		lookup->result.ret = EAI_FAIL;
-		lookup->result.error = error;
-
-		dns_lookup_callback(lookup);
-		dns_lookup_free(&lookup);
-		lookup = next;
-	}
+	dns_lookups_fail(lookup, error);
 }
 
 static void dns_client_destroy(struct connection *conn)
