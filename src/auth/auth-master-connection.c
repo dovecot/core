@@ -38,6 +38,8 @@ struct master_list_iter_ctx {
 	struct auth_master_connection *conn;
 	struct userdb_iterate_context *iter;
 	struct auth_request *auth_request;
+	/* Iteration is paused until the output buffer is flushed */
+	bool output_full;
 	bool failed;
 };
 
@@ -556,7 +558,8 @@ static int master_output_list(struct master_list_iter_ctx *ctx)
 		master_input_list_finish(ctx);
 		return 1;
 	}
-	if (ret > 0) {
+	if (ret > 0 && ctx->output_full) {
+		ctx->output_full = FALSE;
 		o_stream_cork(ctx->conn->conn.output);
 		userdb_blocking_iter_next(ctx->iter);
 	}
@@ -638,8 +641,10 @@ static void master_input_list_callback(const char *user, void *context)
 	}
 	if (o_stream_get_buffer_used_size(ctx->conn->conn.output) < MAX_OUTBUF_SIZE)
 		userdb_blocking_iter_next(ctx->iter);
-	else
+	else {
+		ctx->output_full = TRUE;
 		o_stream_uncork(ctx->conn->conn.output);
+	}
 }
 
 static int master_input_list(struct auth_master_connection *conn,
