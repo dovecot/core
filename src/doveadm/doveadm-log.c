@@ -301,7 +301,7 @@ static const char *t_cmd_log_error_trim(const char *orig)
 
 static bool
 cmd_log_error_next(struct event *event, struct istream *input,
-		   struct log_error *error_r)
+		   pool_t pool, struct log_error *error_r)
 {
 	if (error_r->text != NULL) {
 		/* already set */
@@ -329,8 +329,11 @@ cmd_log_error_next(struct event *event, struct istream *input,
 		return FALSE;
 	}
 
-	/* <type> <timestamp> <prefix> <text> */
-	const char *const *args = t_strsplit_tabescaped(line);
+	/* <type> <timestamp> <prefix> <text>. The previous line's error has
+	   already been written, so its memory can be reused. */
+	p_clear(pool);
+	const char *const *args =
+		(const char *const *)p_strsplit_tabescaped(pool, line);
 
 	if (str_array_length(args) != 4) {
 		e_error(event, "Invalid input from log: %s", line);
@@ -410,12 +413,19 @@ static void cmd_log_errors(struct doveadm_cmd_context *cctx)
 	doveadm_print_header_simple("type");
 	doveadm_print_header_simple("text");
 
+	/* The errors are kept until they're written, which may take many
+	   loop iterations. Use a pool per input instead of the data stack,
+	   which would otherwise grow by every line read. */
+	pool_t pool1 = pool_alloconly_create("doveadm log errors 1", 1024);
+	pool_t pool2 = pool_alloconly_create("doveadm log errors 2", 1024);
 	struct log_error error1, error2;
 	i_zero(&error1);
 	i_zero(&error2);
 	for (;;) {
-		bool have1 = cmd_log_error_next(cctx->event, input1, &error1);
-		bool have2 = cmd_log_error_next(cctx->event, input2, &error2);
+		bool have1 = cmd_log_error_next(cctx->event, input1, pool1,
+						&error1);
+		bool have2 = cmd_log_error_next(cctx->event, input2, pool2,
+						&error2);
 		if (!have1 && !have2)
 			break;
 
@@ -435,6 +445,8 @@ static void cmd_log_errors(struct doveadm_cmd_context *cctx)
 		} T_END;
 		i_zero(error);
 	}
+	pool_unref(&pool1);
+	pool_unref(&pool2);
 	i_stream_destroy(&input1);
 	i_stream_destroy(&input2);
 }
