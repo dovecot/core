@@ -216,6 +216,24 @@ static void dns_client_disconnect(struct dns_client *client, const char *error)
 	dns_lookups_fail(lookup, error);
 }
 
+static int
+dns_client_send_cmd(struct dns_client *client, const char *cmd,
+		    const char **error_r)
+{
+	if (!client->connected) {
+		if (dns_client_connect(client, error_r) < 0)
+			return -1;
+	}
+
+	if (o_stream_send_str(client->conn.output, cmd) < 0) {
+		*error_r = t_strdup_printf("write(%s) failed: %s",
+					   client->conn.name,
+					   o_stream_get_error(client->conn.output));
+		return -1;
+	}
+	return 0;
+}
+
 static void dns_client_destroy(struct connection *conn)
 {
 	struct dns_client *client = container_of(conn, struct dns_client, conn);
@@ -609,21 +627,12 @@ static int
 dns_client_send_request(struct dns_client *client, const char *cmd,
 			const char **error_r)
 {
-	int ret;
-
-	if (!client->connected) {
-		if (dns_client_connect(client, error_r) < 0)
-			return -1;
+	if (dns_client_send_cmd(client, cmd, error_r) < 0) {
+		if (client->connected)
+			dns_client_disconnect(client, "Cannot send data");
+		return -1;
 	}
-
-	if ((ret = o_stream_send(client->conn.output, cmd, strlen(cmd))) < 0) {
-		*error_r = t_strdup_printf("write(%s) failed: %s",
-					   client->conn.name,
-					   o_stream_get_error(client->conn.output));
-		dns_client_disconnect(client, "Cannot send data");
-	}
-
-	return ret;
+	return 1;
 }
 
 static void
