@@ -46,6 +46,7 @@ static struct test_server {
 	int fd;
 	unsigned int lookup_counter;
 	bool once_host_seen;
+	bool closeonce_seen;
 	bool quit_seen;
 } test_server;
 
@@ -77,6 +78,15 @@ test_dns_client_input_args(struct connection *client, const char *const *args)
 	/* close the connection without replying */
 	if (strcmp(args[1], "closeconn") == 0)
 		return -1;
+	/* close the connection without replying the first time */
+	if (strcmp(args[1], "closeonce") == 0) {
+		if (!test_server.closeonce_seen) {
+			test_server.closeonce_seen = TRUE;
+			return -1;
+		}
+		o_stream_nsend_str(client->output, "0\t127.0.0.3\n");
+		return 1;
+	}
 	/* never finish this query */
 	if (str_begins(args[1], "waitfor", &value)) {
 		unsigned int msecs;
@@ -178,7 +188,7 @@ static void test_callback_ips(const struct dns_lookup_result *result,
 	io_loop_stop(current_ioloop);
 	expected->calls++;
 	test_assert_cmp(result->ret, ==, expected->ret);
-	if (result->ret != 0)
+	if (result->ret != 0 || expected->result == NULL)
 		return;
 	const char *const *addr = t_strsplit_tabescaped(expected->result);
 	test_assert(result->ips_count == str_array_length(addr));
@@ -736,6 +746,165 @@ static void test_dns_lookup_reconnect_busy(void)
 	test_end();
 }
 
+static void test_dns_lookup_reconnect_unreplied(void)
+{
+	struct dns_client *client;
+	const struct dns_client_parameters params = {
+		.idle_timeout_msecs = 10000,
+	};
+	const char *error;
+
+	test_begin("dns lookup (shared client, server closes reused connection before reply)");
+	settings_simple_update(&test_set, set_dns_test);
+	create_dns_server(&test_server);
+	test_assert(dns_client_init(&params, test_set.event, &client, &error) == 0);
+
+	/* The lookup is sent again on a new connection. */
+	test_dns_client_lookup_ips(client, "localhost", "127.0.0.1\t::1");
+	test_dns_client_lookup_ips(client, "closeonce", "127.0.0.3");
+	test_assert_cmp(test_server.lookup_counter, ==, 3);
+
+	/* It's retried only once. */
+	test_dns_client_lookup_ips(client, "closeconn", NULL);
+	test_assert_cmp(test_server.lookup_counter, ==, 5);
+	test_assert(!dns_client_has_pending_queries(client));
+
+	/* A lookup on a new connection isn't retried. */
+	test_dns_client_lookup_ips(client, "closeconn", NULL);
+	test_assert_cmp(test_server.lookup_counter, ==, 6);
+	test_dns_client_lookup_ips(client, "localhost", "127.0.0.1\t::1");
+
+	dns_client_deinit(&client);
+	destroy_dns_server(&test_server);
+	test_end();
+}
+
+static void
+test_dns_client_lookup_start(struct dns_client *client, const char *name,
+			     const char *result,
+			     struct test_expect_result *ctx_r)
+{
+	struct dns_lookup *lookup;
+
+	i_zero(ctx_r);
+	ctx_r->ret = result == NULL ? EAI_FAIL : 0;
+	ctx_r->result = result;
+	dns_client_lookup(client, name, test_set.event, test_callback_ips,
+			  ctx_r, &lookup);
+}
+
+static void
+test_dns_client_lookups_wait(struct test_expect_result *ctx,
+			     unsigned int count)
+{
+	for (unsigned int i = 0; i < count; i++) {
+		while (ctx[i].calls == 0)
+			io_loop_run(current_ioloop);
+	}
+	for (unsigned int i = 0; i < count; i++)
+		test_assert_idx(ctx[i].calls == 1, i);
+}
+
+/* Both lookups are sent before the ioloop runs, so they are in flight at the
+   same time. */
+static void
+test_dns_client_lookup_ips_two(struct dns_client *client,
+			       const char *name1, const char *result1,
+			       const char *name2, const char *result2)
+{
+	struct test_expect_result ctx[2];
+
+	test_dns_client_lookup_start(client, name1, result1, &ctx[0]);
+	test_dns_client_lookup_start(client, name2, result2, &ctx[1]);
+	test_dns_client_lookups_wait(ctx, N_ELEMENTS(ctx));
+}
+
+static void test_dns_lookup_reconnect_multi(void)
+{
+	struct dns_client *client;
+	const struct dns_client_parameters params = {
+		.idle_timeout_msecs = 10000,
+	};
+	struct test_expect_result ctx[2];
+	const char *error;
+
+	test_begin("dns lookup (shared client, connection lost with several lookups in flight)");
+	settings_simple_update(&test_set, set_dns_test);
+	create_dns_server(&test_server);
+	test_assert(dns_client_init(&params, test_set.event, &client, &error) == 0);
+
+	/* The connection hasn't received any reply yet, so neither lookup
+	   is retried. The server closes the connection before reading
+	   the second one. */
+	test_dns_client_lookup_ips_two(client, "closeconn", NULL,
+				       "localhost", NULL);
+	test_assert_cmp(test_server.lookup_counter, ==, 1);
+
+	/* Both lookups are sent again in the same order. A wrong order would
+	   give each lookup the other's reply. */
+	test_dns_client_lookup_ips(client, "localhost", "127.0.0.1\t::1");
+	test_dns_client_lookup_ips_two(client, "closeonce", "127.0.0.3",
+				       "localhost", "127.0.0.1\t::1");
+	test_assert_cmp(test_server.lookup_counter, ==, 5);
+
+	/* The reply to the first lookup shows that the connection still
+	   worked after the second one was sent, so the second one isn't
+	   retried. */
+	test_dns_client_lookup_ips_two(client, "localhost", "127.0.0.1\t::1",
+				       "closeconn", NULL);
+	test_assert_cmp(test_server.lookup_counter, ==, 7);
+
+	/* Reconnecting fails, so both retried lookups fail. */
+	test_dns_client_lookup_ips(client, "localhost", "127.0.0.1\t::1");
+	test_dns_client_lookup_start(client, "localhost", NULL, &ctx[0]);
+	test_dns_client_lookup_start(client, "localhost", NULL, &ctx[1]);
+	test_server_close_clients();
+	io_remove(&test_server.io);
+	i_close_fd(&test_server.fd);
+	i_unlink(TEST_SOCKET_NAME);
+	test_dns_client_lookups_wait(ctx, N_ELEMENTS(ctx));
+	test_assert_cmp(test_server.lookup_counter, ==, 8);
+	test_assert(!dns_client_has_pending_queries(client));
+
+	dns_client_deinit(&client);
+	destroy_dns_server(&test_server);
+	test_end();
+}
+
+static void test_dns_lookup_reconnect_aborted(void)
+{
+	struct test_abort_ctx ctx = { .ret = -100 };
+	struct dns_lookup *lookup;
+	struct dns_client *client;
+	const struct dns_client_parameters params = {
+		.idle_timeout_msecs = 10000,
+	};
+	const char *error;
+
+	test_begin("dns lookup (shared client, aborted lookup isn't retried)");
+	settings_simple_update(&test_set, set_dns_test);
+	create_dns_server(&test_server);
+	test_assert(dns_client_init(&params, test_set.event, &client, &error) == 0);
+
+	test_dns_client_lookup_ips(client, "localhost", "127.0.0.1\t::1");
+	dns_client_lookup(client, "closeonce", test_set.event,
+			  test_abort_callback, &ctx, &lookup);
+	dns_lookup_abort(&lookup);
+	test_assert_ucmp(ctx.calls, ==, 1);
+	test_assert_cmp(ctx.ret, ==, EAI_CANCELED);
+
+	/* The server closes the connection without replying. Nobody waits
+	   for the aborted lookup, so it isn't sent again. */
+	test_run_server_loop_for(100);
+	test_assert_cmp(test_server.lookup_counter, ==, 2);
+	test_assert(!dns_client_has_pending_queries(client));
+	test_assert_ucmp(ctx.calls, ==, 1);
+
+	dns_client_deinit(&client);
+	destroy_dns_server(&test_server);
+	test_end();
+}
+
 static void test_dns_lookup_closed_private(void)
 {
 	test_begin("dns lookup (server closes private client)");
@@ -1068,6 +1237,9 @@ int main(void)
 		test_dns_lookup_reconnect,
 		test_dns_lookup_reconnect_pending,
 		test_dns_lookup_reconnect_busy,
+		test_dns_lookup_reconnect_unreplied,
+		test_dns_lookup_reconnect_multi,
+		test_dns_lookup_reconnect_aborted,
 		test_dns_lookup_closed_private,
 		test_dns_lookup_init_failure_switch_ioloop,
 		test_dns_lookup_deferred_switch_ioloop,
