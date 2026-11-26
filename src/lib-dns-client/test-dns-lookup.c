@@ -2,6 +2,7 @@
 
 #include "lib.h"
 #include "test-common.h"
+#include "lib-signals.h"
 #include "strescape.h"
 #include "strnum.h"
 #include "strfuncs.h"
@@ -710,6 +711,31 @@ static void test_dns_lookup_reconnect_pending(void)
 	test_end();
 }
 
+static void test_dns_lookup_reconnect_busy(void)
+{
+	struct dns_client *client;
+	const struct dns_client_parameters params = {
+		.idle_timeout_msecs = 10000,
+	};
+	const char *error;
+
+	test_begin("dns lookup (shared client, server closes connection while client is busy)");
+	settings_simple_update(&test_set, set_dns_test);
+	create_dns_server(&test_server);
+	test_assert(dns_client_init(&params, test_set.event, &client, &error) == 0);
+
+	test_dns_client_lookup_ips(client, "localhost", "127.0.0.1\t::1");
+	/* The client doesn't run its ioloop before the next lookup, so it
+	   hasn't noticed the disconnection. */
+	test_server_close_clients();
+	test_dns_client_lookup_ips(client, "localhost", "127.0.0.1\t::1");
+	test_assert_cmp(test_server.lookup_counter, ==, 2);
+
+	dns_client_deinit(&client);
+	destroy_dns_server(&test_server);
+	test_end();
+}
+
 static void test_dns_lookup_closed_private(void)
 {
 	test_begin("dns lookup (server closes private client)");
@@ -1041,6 +1067,7 @@ int main(void)
 		test_dns_lookup_cached,
 		test_dns_lookup_reconnect,
 		test_dns_lookup_reconnect_pending,
+		test_dns_lookup_reconnect_busy,
 		test_dns_lookup_closed_private,
 		test_dns_lookup_init_failure_switch_ioloop,
 		test_dns_lookup_deferred_switch_ioloop,
@@ -1053,6 +1080,9 @@ int main(void)
 	};
 
 	lib_init();
+	/* Writing to a connection closed by the server must fail with EPIPE
+	   instead of killing the process. */
+	lib_signals_ignore(SIGPIPE, TRUE);
 	settings_simple_init(&test_set, set_dns_test);
 	int ret = test_run(test_functions);
 	settings_simple_deinit(&test_set);
