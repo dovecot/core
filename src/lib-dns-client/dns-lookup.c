@@ -37,6 +37,10 @@ struct dns_lookup {
 
 	struct timeval start_time;
 	unsigned int warn_msecs;
+	/* client->replies_received when the request was sent. If it was
+	   non-zero and no reply has been received since, the request is sent
+	   once more on a new connection if the connection is lost. */
+	unsigned int replies_at_send;
 
 	struct dns_lookup_result result;
 	struct event *event;
@@ -238,6 +242,46 @@ dns_client_send_cmd(struct dns_client *client, const char *cmd,
 	return 0;
 }
 
+/* The connection was closed by the server, or writing to it failed. The
+   dns-client process may have gone away while this process wasn't running
+   its ioloop. Send the lookups that may have been lost that way once more on
+   a new connection, and fail the rest. */
+static void
+dns_client_connection_lost(struct dns_client *client, const char *error)
+{
+	struct dns_lookup *lookup, *next;
+	struct dns_lookup *failed_head = NULL, *failed_tail = NULL;
+	const char *retry_error = NULL;
+	unsigned int replies = client->replies_received;
+
+	lookup = client->head;
+	client->head = NULL;
+	client->tail = NULL;
+	dns_client_disconnect(client, error);
+
+	for (; lookup != NULL; lookup = next) {
+		next = lookup->next;
+		/* Retry only requests sent on a connection that had already
+		   worked, with no reply received after them. */
+		if (lookup->replies_at_send == 0 ||
+		    lookup->replies_at_send != replies || lookup->canceled) {
+			DLLIST2_APPEND(&failed_head, &failed_tail, lookup);
+			continue;
+		}
+		lookup->replies_at_send = 0;
+		DLLIST2_APPEND(&client->head, &client->tail, lookup);
+		if (retry_error == NULL) {
+			e_debug(lookup->event, "Retrying lookup: %s", error);
+			(void)dns_client_send_cmd(client, lookup->cmd,
+						  &retry_error);
+		}
+	}
+	/* Fails the retried lookups, if sending them failed. */
+	if (retry_error != NULL)
+		dns_client_disconnect(client, retry_error);
+	dns_lookups_fail(failed_head, error);
+}
+
 static void dns_client_destroy(struct connection *conn)
 {
 	struct dns_client *client = container_of(conn, struct dns_client, conn);
@@ -247,12 +291,15 @@ static void dns_client_destroy(struct connection *conn)
 	   lookups below doesn't free the client (and this connection) from
 	   under us via dns_lookup_free() -> dns_client_deinit(). */
 	client->deinit_client_at_free = FALSE;
-	dns_client_disconnect(client, connection_disconnect_reason(&client->conn));
-	client->connected = FALSE;
-	timeout_remove(&client->to_idle);
-	/* Keep the connection initialized so that a shared client can
-	   reconnect on its next lookup. dns_client_deinit() frees it. */
-	connection_disconnect(conn);
+	dns_client_connection_lost(client,
+				   connection_disconnect_reason(&client->conn));
+	if (!client->connected) {
+		timeout_remove(&client->to_idle);
+		/* Keep the connection initialized so that a shared client can
+		   reconnect on its next lookup. dns_client_deinit() frees
+		   it. */
+		connection_disconnect(conn);
+	}
 
 	if (deinit_client_at_free) {
 		client->deinit_client_at_free = TRUE;
@@ -637,20 +684,23 @@ dns_client_send_lookup(struct dns_client *client, struct dns_lookup *lookup,
 	   wasn't running its ioloop. */
 	bool reused = client->replies_received > 0;
 
-	if (dns_client_send_cmd(client, lookup->cmd, error_r) == 0)
+	if (dns_client_send_cmd(client, lookup->cmd, error_r) == 0) {
+		lookup->replies_at_send = client->replies_received;
 		return 0;
+	}
 	if (!client->connected) {
 		/* connect() failed */
 		return -1;
 	}
-	dns_client_disconnect(client, *error_r);
+	dns_client_connection_lost(client, *error_r);
 	if (!reused)
 		return -1;
+
 	e_debug(lookup->event, "Retrying lookup: %s", *error_r);
 	if (dns_client_send_cmd(client, lookup->cmd, error_r) == 0)
 		return 0;
 	if (client->connected)
-		dns_client_disconnect(client, *error_r);
+		dns_client_connection_lost(client, *error_r);
 	return -1;
 }
 
