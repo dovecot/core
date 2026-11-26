@@ -58,6 +58,8 @@ struct dns_client {
 
 	unsigned int timeout_msecs;
 	unsigned int idle_timeout_msecs;
+	/* Number of replies received on the current connection */
+	unsigned int replies_received;
 
 	bool connected:1;
 	bool deinit_client_at_free:1;
@@ -207,6 +209,7 @@ static void dns_client_disconnect(struct dns_client *client, const char *error)
 		timeout_remove(&client->to_idle);
 		connection_disconnect(&client->conn);
 		client->connected = FALSE;
+		client->replies_received = 0;
 
 		e_debug(client->conn.event, "Disconnect: %s", error);
 	}
@@ -316,6 +319,7 @@ static int dns_client_input_args(struct connection *conn, const char *const *arg
 			"Invalid input from %s", conn->name));
 		return -1;
 	}
+	client->replies_received++;
 	DLLIST2_REMOVE(&client->head, &client->tail, lookup);
 
 	dns_lookup_callback(lookup);
@@ -625,15 +629,29 @@ int dns_client_connect(struct dns_client *client, const char **error_r)
 }
 
 static int
-dns_client_send_request(struct dns_client *client, const char *cmd,
-			const char **error_r)
+dns_client_send_lookup(struct dns_client *client, struct dns_lookup *lookup,
+		       const char **error_r)
 {
-	if (dns_client_send_cmd(client, cmd, error_r) < 0) {
-		if (client->connected)
-			dns_client_disconnect(client, "Cannot send data");
+	/* A connection that has already received a reply worked earlier, but
+	   the dns-client process may have closed it since, while this process
+	   wasn't running its ioloop. */
+	bool reused = client->replies_received > 0;
+
+	if (dns_client_send_cmd(client, lookup->cmd, error_r) == 0)
+		return 0;
+	if (!client->connected) {
+		/* connect() failed */
 		return -1;
 	}
-	return 1;
+	dns_client_disconnect(client, *error_r);
+	if (!reused)
+		return -1;
+	e_debug(lookup->event, "Retrying lookup: %s", *error_r);
+	if (dns_client_send_cmd(client, lookup->cmd, error_r) == 0)
+		return 0;
+	if (client->connected)
+		dns_client_disconnect(client, *error_r);
+	return -1;
 }
 
 static void
@@ -644,7 +662,7 @@ dns_client_lookup_common(struct dns_client *client,
 			 struct dns_lookup **lookup_r)
 {
 	struct dns_lookup *lookup;
-	int ret;
+	const char *error;
 
 	i_assert(param != NULL && *param != '\0');
 
@@ -664,22 +682,12 @@ dns_client_lookup_common(struct dns_client *client,
 		return;
 	}
 
-	if ((ret = dns_client_send_request(client, lookup->cmd,
-					   &lookup->result.error)) <= 0) {
-		if (ret == 0) {
-			/* retry once */
-			ret = dns_client_send_request(client, lookup->cmd,
-						      &lookup->result.error);
-		}
-		if (ret <= 0) {
-			/* The error is delivered asynchronously via the
-			   callback. */
-			i_assert(lookup->result.ret != 0);
-			lookup->result.error = p_strdup(pool,
-							lookup->result.error);
-			dns_lookup_async_finish(lookup, lookup_r);
-			return;
-		}
+	if (dns_client_send_lookup(client, lookup, &error) < 0) {
+		/* The error is delivered asynchronously via the callback. */
+		i_assert(lookup->result.ret != 0);
+		lookup->result.error = p_strdup(pool, error);
+		dns_lookup_async_finish(lookup, lookup_r);
+		return;
 	}
 
 	if (client->timeout_msecs != 0) {
