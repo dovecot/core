@@ -41,6 +41,7 @@ struct dns_lookup {
 	struct dns_lookup_result result;
 	struct event *event;
 	const char *cache_key; /* cache lookup key */
+	const char *cmd; /* request sent to dns-client */
 
 	dns_lookup_callback_t *callback;
 	void *context;
@@ -646,11 +647,11 @@ dns_client_lookup_common(struct dns_client *client,
 	int ret;
 
 	i_assert(param != NULL && *param != '\0');
-	cmd = t_strdup_printf("%s\t%s\n", cmd, param);
 
 	pool_t pool = pool_alloconly_create("dns lookup", 512);
 	lookup = dns_lookup_create(pool, client, ptr_lookup, param,
 				   event, callback, context);
+	lookup->cmd = p_strdup_printf(pool, "%s\t%s\n", cmd, param);
 	struct event_passthrough *e =
 		event_create_passthrough(lookup->event)->
 		set_name("dns_request_started");
@@ -663,10 +664,11 @@ dns_client_lookup_common(struct dns_client *client,
 		return;
 	}
 
-	if ((ret = dns_client_send_request(client, cmd, &lookup->result.error)) <= 0) {
+	if ((ret = dns_client_send_request(client, lookup->cmd,
+					   &lookup->result.error)) <= 0) {
 		if (ret == 0) {
 			/* retry once */
-			ret = dns_client_send_request(client, cmd,
+			ret = dns_client_send_request(client, lookup->cmd,
 						      &lookup->result.error);
 		}
 		if (ret <= 0) {
