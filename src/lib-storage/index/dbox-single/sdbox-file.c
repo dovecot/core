@@ -201,8 +201,8 @@ static int sdbox_file_unlink_aborted_save_attachments(struct sdbox_file *file)
 		fs_file = fs_file_init(fs, path, FS_OPEN_MODE_READONLY);
 		if (fs_delete(fs_file) < 0 &&
 		    errno != ENOENT) {
-			mailbox_set_critical(&file->mbox->box, "%s",
-					     fs_file_last_error(fs_file));
+			e_error(file->mbox->box.event, "%s",
+				fs_file_last_error(fs_file));
 			ret = -1;
 		}
 		fs_file_deinit(&fs_file);
@@ -212,8 +212,8 @@ static int sdbox_file_unlink_aborted_save_attachments(struct sdbox_file *file)
 		fs_file = fs_file_init(fs, path, FS_OPEN_MODE_READONLY);
 		if (fs_delete(fs_file) < 0 &&
 		    errno != ENOENT) {
-			mailbox_set_critical(&file->mbox->box, "%s",
-					     fs_file_last_error(fs_file));
+			e_error(file->mbox->box.event, "%s",
+				fs_file_last_error(fs_file));
 			ret = -1;
 		}
 		fs_file_deinit(&fs_file);
