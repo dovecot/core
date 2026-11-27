@@ -1085,6 +1085,80 @@ static void test_jwt_many_siblings(void)
 	test_end();
 }
 
+static void test_jwt_array_fields_n(unsigned int n)
+{
+	/* Stale bytes after the fields array must not be seen as its data.
+	   The fill only matters without --enable-devel-checks; DEBUG poisons
+	   the stack itself. The scalar claim count must reach the fields array
+	   capacity, which is why the caller loops over it. */
+	T_BEGIN {
+		size_t size = t_get_bytes_available();
+		memset(t_malloc_no0(size), 0xaa, size);
+	} T_END;
+
+	string_t *body = t_str_new(256);
+	ARRAY(struct oauth2_field) expected;
+	struct oauth2_field *field;
+	buffer_t *tokenbuf = t_str_new(128);
+	const char *error ATTR_UNUSED;
+	bool is_jwt;
+	time_t exp = time(NULL) + 500;
+
+	t_array_init(&expected, n + 3);
+	str_append(body, "{\"sub\":\"testuser\"");
+	field = array_append_space(&expected);
+	field->name = "sub";
+	field->value = "testuser";
+	for (unsigned int i = 1; i <= n; i++) {
+		str_printfa(body, ",\"c%u\":\"v%u\"", i, i);
+		field = array_append_space(&expected);
+		field->name = t_strdup_printf("c%u", i);
+		field->value = t_strdup_printf("v%u", i);
+	}
+	str_printfa(body, ",\"aud\":[\"one\",\"two\",\"three\"],"
+		    "\"exp\":%"PRIdTIME_T"}", exp);
+	field = array_append_space(&expected);
+	field->name = "exp";
+	field->value = dec2str(exp);
+	field = array_append_space(&expected);
+	field->name = "aud";
+	field->value = "one\ttwo\tthree";
+
+	base64url_encode_str("{\"alg\":\"HS256\",\"typ\":\"JWT\"}", tokenbuf);
+	str_append_c(tokenbuf, '.');
+	base64url_encode_str(str_c(body), tokenbuf);
+	sign_jwt_token_hs256(tokenbuf, hs_sign_key);
+	struct oauth2_request req;
+
+	test_assert_idx(parse_jwt_token(&req, str_c(tokenbuf), &is_jwt,
+					&error) == 0, n);
+	test_assert_idx(is_jwt == TRUE, n);
+
+	const struct oauth2_field *got, *want;
+	unsigned int i = 0;
+	array_foreach(&req.fields, got) {
+		if (i >= array_count(&expected))
+			break;
+		want = array_idx(&expected, i);
+		test_assert_strcmp_idx(got->name, want->name, n);
+		test_assert_strcmp_idx(got->value, want->value, n);
+		i++;
+	}
+	test_assert_ucmp_idx(array_count(&req.fields), ==,
+			     array_count(&expected), n);
+}
+
+static void test_jwt_array_fields(void)
+{
+	test_begin("JWT array fields");
+	/* Span at least the next doubling of the fields array's initial
+	   capacity, or the test stops proving anything if it is raised. */
+	for (unsigned int n = 1; n <= 30; n++) T_BEGIN {
+		test_jwt_array_fields_n(n);
+	} T_END;
+	test_end();
+}
+
 static void test_jwt_rs_token(void)
 {
 	const char *error;
@@ -1551,6 +1625,7 @@ int main(void)
 		test_jwt_kid_escape,
 		test_jwt_nested_fields,
 		test_jwt_many_siblings,
+		test_jwt_array_fields,
 		test_jwt_rs_token,
 		test_jwt_ps_token,
 		test_jwt_ec_token,
