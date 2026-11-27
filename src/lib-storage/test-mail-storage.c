@@ -1286,6 +1286,58 @@ static void test_mail_parse_human_timestamp_fail(void)
 	test_end();
 }
 
+static void test_mail_storage_dbox_index_memory(void)
+{
+	static const struct {
+		const char *driver;
+	} tests[] = {
+		{ "sdbox" },
+		{ "mdbox" },
+	};
+	/* the second namespace uses the first namespace's storage */
+	const char *const extra_input[] = {
+		"namespace+=second",
+		"namespace/second/separator=/",
+		"namespace/second/prefix=Second/",
+		"namespace/second/mail_index_path=MEMORY",
+		NULL
+	};
+	struct test_mail_storage_ctx *ctx;
+	struct mail_namespace *ns;
+	struct mailbox *box;
+	const char *error;
+
+	test_begin("mail storage dbox with mail_index_path=MEMORY");
+	ctx = test_mail_storage_init();
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		struct test_mail_storage_settings set = {
+			.driver = tests[i].driver,
+			.hierarchy_sep = "/",
+			.extra_input = extra_input,
+		};
+
+		if (test_mail_storage_try_init_user(ctx, &set, &error) < 0) {
+			test_failed(t_strdup_printf("%s: %s",
+						    tests[i].driver, error));
+			continue;
+		}
+		ns = mail_namespace_find_prefix(ctx->user->namespaces,
+						"Second/");
+		test_assert_idx(ns->storage == mail_namespace_find_inbox(
+					ctx->user->namespaces)->storage, i);
+		box = mailbox_alloc(ns->list, "Second/box", 0);
+		test_expect_error_string(t_strdup_printf(
+			"%s: mail_index_path=MEMORY is not supported",
+			tests[i].driver));
+		test_assert_idx(mailbox_open(box) < 0, i);
+		test_expect_no_more_errors();
+		mailbox_free(&box);
+		test_mail_storage_deinit_user(ctx);
+	}
+	test_mail_storage_deinit(&ctx);
+	test_end();
+}
+
 int main(int argc, char **argv)
 {
 	int ret;
@@ -1302,6 +1354,7 @@ int main(int argc, char **argv)
 		test_mailbox_rename_create_child_guid,
 		test_mailbox_list_index_repair_stale_guid,
 		test_mailbox_rename_create_child_status,
+		test_mail_storage_dbox_index_memory,
 		test_mail_parse_human_timestamp,
 		test_mail_parse_human_timestamp_time_interval,
 		test_mail_parse_human_timestamp_fail,

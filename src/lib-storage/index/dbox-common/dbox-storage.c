@@ -226,10 +226,16 @@ int dbox_mailbox_check_existence(struct mailbox *box)
 		   it will always do a stat() for dbox-Mails in the mail root
 		   directory. That's not ideal, but this makes the behavior
 		   safer and \NoSelect mailboxes are somewhat rare. */
-		if (mailbox_get_path_to(box, MAILBOX_LIST_PATH_TYPE_INDEX,
-					&index_path) < 0)
+		ret = mailbox_get_path_to(box, MAILBOX_LIST_PATH_TYPE_INDEX,
+					  &index_path);
+		if (ret < 0)
 			return -1;
-		i_assert(index_path != NULL);
+		if (ret == 0) {
+			mailbox_set_critical(box,
+				"%s: mail_index_path=MEMORY is not supported",
+				box->storage->name);
+			return -1;
+		}
 		index_path = t_strconcat(index_path, "/", box->index_prefix,
 					 ".log", NULL);
 		ret = stat(index_path, &st);
