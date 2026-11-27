@@ -299,6 +299,10 @@ bool auth_request_import_info(struct auth_request *request,
 			      const char *key, const char *value);
 bool auth_request_import_auth(struct auth_request *request,
 			      const char *key, const char *value);
+/* Like auth_request_import_auth(), but for the token sockets. Ignores
+   the fields that the peer isn't trusted to set. */
+bool auth_request_import_token_auth(struct auth_request *request,
+				    const char *key, const char *value);
 void auth_request_import_continue(struct auth_request *request,
 				  const char *key, const char *value);
 bool auth_request_import_master(struct auth_request *request,

@@ -266,6 +266,23 @@ bool auth_request_import_auth(struct auth_request *request,
 	return TRUE;
 }
 
+bool auth_request_import_token_auth(struct auth_request *request,
+				    const char *key, const char *value)
+{
+	/* The peer is an untrusted local process. Accept only what is needed
+	   for the DOVECOT-TOKEN authentication. Everything else could grant
+	   trust or affect other users or IPs (rip, no-penalty, cert_username,
+	   etc.). */
+	static const char *const allowed_keys[] = {
+		"protocol", "service", "session", "secured", "final-resp-ok",
+		NULL
+	};
+
+	if (!str_array_find(allowed_keys, key))
+		return FALSE;
+	return auth_request_import_auth(request, key, value);
+}
+
 static void
 auth_request_import_channel_binding(struct auth_request *request,
 				    const char *value)

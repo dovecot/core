@@ -141,6 +141,53 @@ static void test_auth_request_fields_secured(void)
 	test_auth_request_deinit(request);
 }
 
+static void test_auth_request_fields_token_auth(void)
+{
+	static const char *const ignored[][2] = {
+		{ "rip", "155.154.153.152" },
+		{ "lip", "255.254.253.252" },
+		{ "real_rip", "5.6.7.8" },
+		{ "valid-client-cert", "" },
+		{ "no-penalty", "" },
+		{ "cert_username", "otheruser" },
+		{ "ssl_client_cert_fp", "fp" },
+		{ "forward_fields", "a=b" },
+	};
+	struct auth_request *request = test_auth_request_init();
+	struct auth_settings set = { .ssl_username_from_cert = TRUE };
+	request->set = &set;
+	string_t *exported = t_str_new(128);
+
+	auth_request_export(request, exported);
+	const char *orig_export = t_strdup(str_c(exported));
+	for (unsigned int i = 0; i < N_ELEMENTS(ignored); i++) {
+		test_assert_idx(!auth_request_import_token_auth(request,
+			ignored[i][0], ignored[i][1]), i);
+	}
+	str_truncate(exported, 0);
+	auth_request_export(request, exported);
+	test_assert_strcmp(str_c(exported), orig_export);
+	test_assert_strcmp(request->fields.user, "user");
+	test_assert(!request->fields.cert_username);
+
+	test_assert(auth_request_import_token_auth(request, "protocol",
+						   "testprotocol"));
+	test_assert_strcmp(request->fields.protocol, "testprotocol");
+	test_assert(auth_request_import_token_auth(request, "service",
+						   "testservice"));
+	test_assert_strcmp(request->fields.protocol, "testservice");
+	test_assert(auth_request_import_token_auth(request, "session",
+						   "testsession"));
+	test_assert_strcmp(request->fields.session_id, "testsession");
+	test_assert(auth_request_import_token_auth(request, "secured", "tls"));
+	test_assert(request->fields.conn_secured ==
+		    AUTH_REQUEST_CONN_SECURED_TLS);
+	test_assert(auth_request_import_token_auth(request, "final-resp-ok",
+						   ""));
+	test_assert(request->fields.final_resp_ok);
+	test_auth_request_deinit(request);
+}
+
 static void test_auth_request_export_import(void)
 {
 	struct auth_request *request_a = test_auth_request_init();
@@ -278,6 +325,7 @@ void test_auth_request_fields(void)
 	test_begin("auth request fields");
 	test_auth_request_fields_list();
 	test_auth_request_fields_secured();
+	test_auth_request_fields_token_auth();
 	test_auth_request_export_import();
 	test_auth_fields_invalid_key();
 	test_auth_request_username_dots();

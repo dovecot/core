@@ -644,13 +644,20 @@ int auth_request_handler_auth_begin(struct auth_request_handler *handler,
 			arg++;
 		}
 
-		if (auth_request_import_auth(request, name, arg))
+		bool imported = handler->token_auth ?
+			auth_request_import_token_auth(request, name, arg) :
+			auth_request_import_auth(request, name, arg);
+		if (imported)
 			;
 		else if (strcmp(name, "resp") == 0) {
 			initial_resp = arg;
 			/* this must be the last parameter */
 			args++;
 			break;
+		} else if (handler->token_auth) {
+			e_debug(request->event,
+				"Ignoring AUTH parameter %s on token socket",
+				str_sanitize(name, 80));
 		}
 	}
 
