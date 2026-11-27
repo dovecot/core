@@ -23,6 +23,10 @@ struct test_mail_storage_settings {
 struct test_mail_storage_ctx *test_mail_storage_init(void);
 void test_mail_storage_deinit(struct test_mail_storage_ctx **ctx);
 
+/* Returns 0 if ok, -1 and error_r if the user couldn't be initialized. */
+int test_mail_storage_try_init_user(struct test_mail_storage_ctx *ctx,
+				    const struct test_mail_storage_settings *set,
+				    const char **error_r);
 void test_mail_storage_init_user(struct test_mail_storage_ctx *ctx,
 				 const struct test_mail_storage_settings *set);
 void test_mail_storage_deinit_user(struct test_mail_storage_ctx *ctx);

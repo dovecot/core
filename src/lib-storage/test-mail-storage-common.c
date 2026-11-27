@@ -58,8 +58,9 @@ void test_mail_storage_deinit(struct test_mail_storage_ctx **_ctx)
 	pool_unref(&ctx->pool);
 }
 
-void test_mail_storage_init_user(struct test_mail_storage_ctx *ctx,
-				 const struct test_mail_storage_settings *set)
+int test_mail_storage_try_init_user(struct test_mail_storage_ctx *ctx,
+				    const struct test_mail_storage_settings *set,
+				    const char **error_r)
 {
 	const char *username = set->username != NULL ?
 		set->username : "testuser";
@@ -104,9 +105,20 @@ void test_mail_storage_init_user(struct test_mail_storage_ctx *ctx,
 	};
 
 	if (mail_storage_service_lookup_next(ctx->storage_service, &input,
-					     &ctx->user, &error) < 0) {
-		 i_fatal("mail_storage_service_lookup_next(%s) failed: %s",
-			 username, error);
+					     &ctx->user, error_r) < 0)
+		return -1;
+	return 0;
+}
+
+void test_mail_storage_init_user(struct test_mail_storage_ctx *ctx,
+				 const struct test_mail_storage_settings *set)
+{
+	const char *error;
+
+	if (test_mail_storage_try_init_user(ctx, set, &error) < 0) {
+		i_fatal("mail_storage_service_lookup_next(%s) failed: %s",
+			set->username != NULL ? set->username : "testuser",
+			error);
 	}
 }
 
