@@ -134,9 +134,12 @@ static void test_append_mail(struct mail_index *index, uint32_t uid)
 	mail_index_view_close(&view);
 }
 
-/* Write a modseq extension intro with the given header size to the log */
+/* Write a modseq extension intro with the given header size to the log,
+   followed by an optional record in the same transaction. */
 static void
-test_append_modseq_intro(struct mail_index *index, uint32_t hdr_size)
+test_append_modseq_intro(struct mail_index *index, uint32_t hdr_size,
+			 uint16_t record_size, enum mail_transaction_type type,
+			 const void *data, size_t size)
 {
 	struct mail_transaction_log_append_ctx *ctx;
 	struct {
@@ -146,8 +149,9 @@ test_append_modseq_intro(struct mail_index *index, uint32_t hdr_size)
 		.intro = {
 			.ext_id = UINT32_MAX,
 			.hdr_size = hdr_size,
-			.record_size = sizeof(uint64_t),
-			.record_align = sizeof(uint64_t),
+			.record_size = record_size,
+			.record_align = record_size == sizeof(uint64_t) ?
+				sizeof(uint64_t) : 1,
 			.name_size = strlen(MAIL_INDEX_MODSEQ_EXT_NAME),
 		},
 		.name = MAIL_INDEX_MODSEQ_EXT_NAME,
@@ -156,6 +160,8 @@ test_append_modseq_intro(struct mail_index *index, uint32_t hdr_size)
 	test_assert(mail_transaction_log_append_begin(index, 0, &ctx) == 0);
 	mail_transaction_log_append_add(ctx, MAIL_TRANSACTION_EXT_INTRO,
 					&intro, sizeof(intro));
+	if (size > 0)
+		mail_transaction_log_append_add(ctx, type, data, size);
 	test_assert(mail_transaction_log_append_commit(&ctx) == 0);
 }
 
@@ -175,7 +181,8 @@ static void test_mail_index_modseq_short_hdr(void)
 		index = test_mail_index_init(TRUE);
 		test_append_mail(index, 1);
 		test_append_mail(index, 2);
-		test_append_modseq_intro(index, hdr_sizes[i]);
+		test_append_modseq_intro(index, hdr_sizes[i], sizeof(uint64_t),
+					 0, NULL, 0);
 		test_assert_idx(mail_index_refresh(index) == 0, i);
 		test_assert_idx(!mail_index_have_modseq_tracking(index), i);
 
@@ -414,6 +421,221 @@ static void test_mail_index_modseq_wrong_rec_size(void)
 	test_end();
 }
 
+/* Write a change to uid 2, or an append of uid 3 */
+static void
+test_append_change(struct mail_index *index, enum mail_transaction_type type)
+{
+	struct mail_transaction_log_append_ctx *ctx;
+	const struct mail_index_record rec = { .uid = 3 };
+	const struct mail_transaction_flag_update flag_update = {
+		.uid1 = 2, .uid2 = 2, .add_flags = MAIL_SEEN,
+	};
+	const struct {
+		struct mail_transaction_keyword_update u;
+		char name[4];
+		struct seq_range uids;
+	} kw_update = {
+		.u = { .modify_type = MODIFY_ADD, .name_size = 2 },
+		.name = "kw",
+		.uids = { 2, 2 },
+	};
+
+	test_assert(mail_transaction_log_append_begin(index,
+			MAIL_TRANSACTION_EXTERNAL, &ctx) == 0);
+	if (type == MAIL_TRANSACTION_APPEND)
+		mail_transaction_log_append_add(ctx, type, &rec, sizeof(rec));
+	else if (type == MAIL_TRANSACTION_FLAG_UPDATE) {
+		mail_transaction_log_append_add(ctx, type, &flag_update,
+						sizeof(flag_update));
+	} else {
+		i_assert(type == MAIL_TRANSACTION_KEYWORD_UPDATE);
+		mail_transaction_log_append_add(ctx, type, &kw_update,
+						sizeof(kw_update));
+	}
+	test_assert(mail_transaction_log_append_commit(&ctx) == 0);
+}
+
+static void
+test_modseq_check_short_record(struct mail_index *index, unsigned int i)
+{
+	struct mail_index_view *view;
+	const struct mail_index_record *rec;
+
+	/* the flag update was applied, and there are no modseqs */
+	test_assert_idx(!mail_index_have_modseq_tracking(index), i);
+	view = mail_index_view_open(index);
+	test_assert_idx(mail_index_view_get_messages_count(view) == 2, i);
+	for (uint32_t seq = 1; seq <= 2; seq++) {
+		rec = mail_index_lookup(view, seq);
+		test_assert_idx(rec->uid == seq, i);
+		test_assert_idx(rec->flags == (seq == 2 ? MAIL_SEEN : 0), i);
+		test_assert_idx(mail_index_modseq_lookup(view, seq) ==
+				I_MAX(mail_index_modseq_get_highest(view), 1), i);
+	}
+	mail_index_view_close(&view);
+}
+
+static void test_mail_index_modseq_intro_without_hdr_update(void)
+{
+	static const struct {
+		bool broken_hdr_update;
+		enum mail_transaction_type change;
+		bool short_record;
+	} tests[] = {
+		{ FALSE, 0, FALSE },
+		{ FALSE, MAIL_TRANSACTION_APPEND, FALSE },
+		{ FALSE, MAIL_TRANSACTION_FLAG_UPDATE, FALSE },
+		{ FALSE, MAIL_TRANSACTION_KEYWORD_UPDATE, FALSE },
+		{ TRUE, 0, FALSE },
+		{ TRUE, MAIL_TRANSACTION_APPEND, FALSE },
+		{ TRUE, MAIL_TRANSACTION_FLAG_UPDATE, FALSE },
+		{ TRUE, MAIL_TRANSACTION_KEYWORD_UPDATE, FALSE },
+		/* the extension's record size is too small to be used */
+		{ FALSE, MAIL_TRANSACTION_FLAG_UPDATE, TRUE },
+	};
+	const struct mail_transaction_ext_rec_update rec_update_hdr = {
+		.uid = 2,
+	};
+	const uint64_t rec_modseq = 5;
+	unsigned char rec_update[sizeof(rec_update_hdr) + sizeof(rec_modseq)];
+	const struct {
+		struct mail_transaction_ext_hdr_update u;
+		struct mail_index_modseq_header hdr;
+	} hdr_update = {
+		/* points outside the extension header */
+		.u = { .offset = 4096, .size = sizeof(hdr_update.hdr) },
+		.hdr = { .highest_modseq = 3 },
+	};
+	struct mail_index *index;
+	struct mail_index_view *view;
+	uint64_t modseqs[4], highest_modseq;
+	uint32_t seq, count;
+
+	memcpy(rec_update, &rec_update_hdr, sizeof(rec_update_hdr));
+	memcpy(rec_update + sizeof(rec_update_hdr), &rec_modseq,
+	       sizeof(rec_modseq));
+
+	test_begin("mail index modseq intro without header update");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		index = test_mail_index_init(TRUE);
+		test_append_mail(index, 1);
+		test_append_mail(index, 2);
+		if (tests[i].short_record) {
+			test_append_modseq_intro(index,
+				sizeof(struct mail_index_modseq_header), 1,
+				0, NULL, 0);
+		} else if (tests[i].broken_hdr_update) {
+			test_append_modseq_intro(index,
+				sizeof(struct mail_index_modseq_header),
+				sizeof(uint64_t),
+				MAIL_TRANSACTION_EXT_HDR_UPDATE,
+				&hdr_update, sizeof(hdr_update));
+		} else {
+			test_append_modseq_intro(index,
+				sizeof(struct mail_index_modseq_header),
+				sizeof(uint64_t),
+				MAIL_TRANSACTION_EXT_REC_UPDATE,
+				rec_update, sizeof(rec_update));
+		}
+		if (tests[i].change != 0)
+			test_append_change(index, tests[i].change);
+		test_mail_index_close(&index);
+
+		/* Sync the whole log into a new map, which doesn't have the
+		   modseq extension until the log introduces it. */
+		i_unlink_if_exists(t_strconcat(test_mail_index_get_dir(),
+					       "/test.dovecot.index", NULL));
+		if (tests[i].broken_hdr_update) {
+			/* the error and the fsck warning */
+			test_expect_error_string_n_times(
+				"Extension header update points outside header size", 2);
+		}
+		index = test_mail_index_open(FALSE);
+		test_expect_no_more_errors();
+		if (tests[i].short_record) {
+			test_modseq_check_short_record(index, i);
+			test_mail_index_deinit(&index);
+			continue;
+		}
+		test_assert_idx(mail_index_have_modseq_tracking(index), i);
+
+		view = mail_index_view_open(index);
+		count = mail_index_view_get_messages_count(view);
+		test_assert_idx(count ==
+			(tests[i].change == MAIL_TRANSACTION_APPEND ? 3 : 2), i);
+		for (seq = 1; seq <= count; seq++) {
+			modseqs[seq] = mail_index_modseq_lookup(view, seq);
+			test_assert_idx(modseqs[seq] > 0, i);
+		}
+		highest_modseq = mail_index_modseq_get_highest(view);
+		mail_index_view_close(&view);
+
+		/* the modseqs don't change when another mail is added */
+		test_append_mail(index, count + 1);
+		view = mail_index_view_open(index);
+		test_assert_idx(mail_index_modseq_get_highest(view) >
+				highest_modseq, i);
+		for (seq = 1; seq <= count; seq++) {
+			test_assert_cmp_idx(mail_index_modseq_lookup(view, seq),
+					    ==, modseqs[seq], i);
+		}
+		mail_index_view_close(&view);
+		test_mail_index_deinit(&index);
+	}
+	test_end();
+}
+
+static void test_mail_index_modseq_intro_view_sync(void)
+{
+	const struct mail_transaction_expunge expunge = { .uid1 = 1, .uid2 = 1 };
+	struct mail_transaction_log_append_ctx *ctx;
+	struct mail_index *index;
+	struct mail_index_view *view, *view2;
+	struct mail_index_view_sync_ctx *sync_ctx;
+	struct mail_index_view_sync_rec sync_rec;
+	bool delayed_expunges;
+	uint64_t modseq;
+
+	test_begin("mail index modseq intro in view sync");
+	index = test_mail_index_init(TRUE);
+	test_append_mail(index, 1);
+	test_append_mail(index, 2);
+	/* view and view2 share the map, so syncing the expunge to view
+	   syncs the log into a copy of it */
+	view = mail_index_view_open(index);
+	view2 = mail_index_view_open(index);
+
+	/* the index syncs these separately, the view syncs them together */
+	test_append_modseq_intro(index, sizeof(struct mail_index_modseq_header),
+				 sizeof(uint64_t), 0, NULL, 0);
+	test_assert(mail_index_refresh(index) == 0);
+	test_append_change(index, MAIL_TRANSACTION_FLAG_UPDATE);
+	test_assert(mail_transaction_log_append_begin(index,
+			MAIL_TRANSACTION_EXTERNAL, &ctx) == 0);
+	mail_transaction_log_append_add(ctx, MAIL_TRANSACTION_EXPUNGE,
+					&expunge, sizeof(expunge));
+	test_assert(mail_transaction_log_append_commit(&ctx) == 0);
+	test_assert(mail_index_refresh(index) == 0);
+
+	sync_ctx = mail_index_view_sync_begin(view, 0);
+	while (mail_index_view_sync_next(sync_ctx, &sync_rec)) ;
+	test_assert(mail_index_view_sync_commit(&sync_ctx,
+						&delayed_expunges) == 0);
+	test_assert(mail_index_view_get_messages_count(view) == 1);
+	modseq = mail_index_modseq_lookup(view, 1);
+	test_assert(modseq > 0);
+	mail_index_view_close(&view);
+	mail_index_view_close(&view2);
+
+	/* the modseq doesn't change when another mail is added */
+	test_append_mail(index, 3);
+	view = mail_index_view_open(index);
+	test_assert_cmp(mail_index_modseq_lookup(view, 1), ==, modseq);
+	mail_index_view_close(&view);
+	test_mail_index_deinit(&index);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -422,6 +644,8 @@ int main(void)
 		test_mail_index_modseq_short_hdr,
 		test_mail_index_modseq_wrong_rec_size,
 		test_mail_index_modseq_repair_twice,
+		test_mail_index_modseq_intro_without_hdr_update,
+		test_mail_index_modseq_intro_view_sync,
 		NULL
 	};
 	test_dir_init("mail-index-modseq");

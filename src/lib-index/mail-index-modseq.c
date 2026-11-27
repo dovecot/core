@@ -227,6 +227,16 @@ mail_index_modseq_update(struct mail_index_modseq_sync *ctx,
 	}
 }
 
+static void
+mail_index_modseq_sync_init_intro(struct mail_index_modseq_sync *ctx)
+{
+	if (ctx->log_view == NULL && mail_index_view_has_modseqs(ctx->view)) {
+		/* The modseq extension was introduced during this sync
+		   without a header update. */
+		mail_index_modseq_hdr_update(ctx);
+	}
+}
+
 void
 mail_index_modseq_update_to_highest(struct mail_index_modseq_sync *ctx,
 				    uint32_t seq1, uint32_t seq2)
@@ -235,6 +245,7 @@ mail_index_modseq_update_to_highest(struct mail_index_modseq_sync *ctx,
 
 	if (!mail_index_view_has_modseqs(ctx->view))
 		return;
+	mail_index_modseq_sync_init_intro(ctx);
 
 	modseq = mail_transaction_log_view_get_prev_modseq(ctx->log_view);
 	mail_index_modseq_update(ctx, modseq, TRUE, seq1, seq2);
@@ -437,8 +448,10 @@ void mail_index_modseq_sync_end(struct mail_index_modseq_sync **_ctx)
 	struct mail_index_modseq_sync *ctx = *_ctx;
 
 	*_ctx = NULL;
-	if (ctx != NULL)
+	if (ctx != NULL) {
+		mail_index_modseq_sync_init_intro(ctx);
 		mail_index_modseq_update_header(ctx);
+	}
 	i_free(ctx);
 }
 
