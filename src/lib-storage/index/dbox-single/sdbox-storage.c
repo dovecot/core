@@ -42,7 +42,13 @@ static int sdbox_storage_create(struct mail_storage *_storage,
 {
 	struct dbox_storage *storage = DBOX_STORAGE(_storage);
 	enum fs_properties props;
+	const char *index_root;
 
+	if (!mailbox_list_get_root_path(ns->list, MAILBOX_LIST_PATH_TYPE_INDEX,
+					&index_root)) {
+		*error_r = "mail_index_path=MEMORY is not supported";
+		return -1;
+	}
 	if (dbox_storage_create(_storage, ns, error_r) < 0)
 		return -1;
 

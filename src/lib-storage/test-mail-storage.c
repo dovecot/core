@@ -1290,12 +1290,18 @@ static void test_mail_storage_dbox_index_memory(void)
 {
 	static const struct {
 		const char *driver;
+		bool second_namespace;
 	} tests[] = {
-		{ "sdbox" },
-		{ "mdbox" },
+		{ "sdbox", FALSE },
+		{ "sdbox", TRUE },
+		{ "mdbox", TRUE },
+	};
+	const char *const memory_input[] = {
+		"mail_index_path=MEMORY",
+		NULL
 	};
 	/* the second namespace uses the first namespace's storage */
-	const char *const extra_input[] = {
+	const char *const second_ns_input[] = {
 		"namespace+=second",
 		"namespace/second/separator=/",
 		"namespace/second/prefix=Second/",
@@ -1305,7 +1311,7 @@ static void test_mail_storage_dbox_index_memory(void)
 	struct test_mail_storage_ctx *ctx;
 	struct mail_namespace *ns;
 	struct mailbox *box;
-	const char *error;
+	const char *error, *expected_error;
 
 	test_begin("mail storage dbox with mail_index_path=MEMORY");
 	ctx = test_mail_storage_init();
@@ -1313,12 +1319,27 @@ static void test_mail_storage_dbox_index_memory(void)
 		struct test_mail_storage_settings set = {
 			.driver = tests[i].driver,
 			.hierarchy_sep = "/",
-			.extra_input = extra_input,
+			.extra_input = tests[i].second_namespace ?
+				second_ns_input : memory_input,
 		};
 
+		expected_error = t_strdup_printf(
+			"%s: mail_index_path=MEMORY is not supported",
+			tests[i].driver);
 		if (test_mail_storage_try_init_user(ctx, &set, &error) < 0) {
-			test_failed(t_strdup_printf("%s: %s",
-						    tests[i].driver, error));
+			if (tests[i].second_namespace)
+				test_failed(error);
+			else {
+				test_assert_strcmp_idx(error, t_strconcat(
+					"Namespace inbox: ", expected_error,
+					NULL), i);
+			}
+			continue;
+		}
+		if (!tests[i].second_namespace) {
+			test_failed(t_strdup_printf("%s: user initialized",
+						    tests[i].driver));
+			test_mail_storage_deinit_user(ctx);
 			continue;
 		}
 		ns = mail_namespace_find_prefix(ctx->user->namespaces,
@@ -1326,9 +1347,7 @@ static void test_mail_storage_dbox_index_memory(void)
 		test_assert_idx(ns->storage == mail_namespace_find_inbox(
 					ctx->user->namespaces)->storage, i);
 		box = mailbox_alloc(ns->list, "Second/box", 0);
-		test_expect_error_string(t_strdup_printf(
-			"%s: mail_index_path=MEMORY is not supported",
-			tests[i].driver));
+		test_expect_error_string(expected_error);
 		test_assert_idx(mailbox_open(box) < 0, i);
 		test_expect_no_more_errors();
 		mailbox_free(&box);
