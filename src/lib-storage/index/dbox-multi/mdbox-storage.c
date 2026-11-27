@@ -43,7 +43,7 @@ int mdbox_storage_create(struct mail_storage *_storage,
 			 struct mail_namespace *ns, const char **error_r)
 {
 	struct mdbox_storage *storage = MDBOX_STORAGE(_storage);
-	const char *dir;
+	const char *dir, *index_root;
 
 	if (settings_get(_storage->event, &mdbox_setting_parser_info, 0,
 			 &storage->set, error_r) < 0)
@@ -53,6 +53,11 @@ int mdbox_storage_create(struct mail_storage *_storage,
 
 	if (*ns->list->mail_set->mailbox_root_directory_name == '\0') {
 		*error_r = "mdbox: mailbox_root_directory_name must not be empty";
+		return -1;
+	}
+	if (!mailbox_list_get_root_path(ns->list, MAILBOX_LIST_PATH_TYPE_INDEX,
+					&index_root)) {
+		*error_r = "mail_index_path=MEMORY is not supported";
 		return -1;
 	}
 

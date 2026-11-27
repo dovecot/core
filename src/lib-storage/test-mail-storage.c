@@ -1294,6 +1294,7 @@ static void test_mail_storage_dbox_index_memory(void)
 	} tests[] = {
 		{ "sdbox", FALSE },
 		{ "sdbox", TRUE },
+		{ "mdbox", FALSE },
 		{ "mdbox", TRUE },
 	};
 	const char *const memory_input[] = {
