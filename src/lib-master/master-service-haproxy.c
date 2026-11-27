@@ -3,6 +3,7 @@
 #include "lib.h"
 #include "connection.h"
 #include "llist.h"
+#include "unichar.h"
 #include "ioloop.h"
 #include "str-sanitize.h"
 #include "master-service-private.h"
@@ -216,9 +217,40 @@ static int get_tlv(const unsigned char *kvdata, size_t dlen,
 	return 0;
 }
 
+/* Returns TRUE if the data is valid UTF-8 without control characters. */
+static bool haproxy_cn_is_valid(const unsigned char *data, size_t len)
+{
+	unichar_t chr;
+	int ret;
+
+	for (size_t i = 0; i < len; i += ret) {
+		ret = uni_utf8_get_char_n(data + i, len - i, &chr);
+		if (ret <= 0 || uni_is_control_char(chr))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* Never returns NULL: it makes get_cert_username() use the local TLS
+   session, whose certificate is the proxy's, not the client's. A value that
+   is not valid UTF-8, or has a control character, gives "". The sanitized
+   form must not become the name: U+FFFD stands for many different values. */
+static const char *
+haproxy_cn_parse(pool_t pool, struct event *event,
+		 const unsigned char *data, size_t len)
+{
+	/* HAProxy keeps one trailing NUL of the certificate's CN. */
+	if (len > 0 && data[len-1] == '\0')
+		len--;
+	if (haproxy_cn_is_valid(data, len))
+		return p_strndup(pool, data, len);
+	e_debug(event, "SSL common name ignored: invalid UTF-8 or control character (value=`%s')",
+		str_sanitize_utf8_data(data, len, 64));
+	return "";
+}
+
 static int
-master_service_haproxy_parse_ssl_tlv(pool_t pool,
-				     struct event *event ATTR_UNUSED,
+master_service_haproxy_parse_ssl_tlv(pool_t pool, struct event *event,
 				     struct master_service_connection *conn,
 				     const struct haproxy_pp2_tlv_ssl *ssl_kv,
 				     const char **error_r)
@@ -255,7 +287,7 @@ master_service_haproxy_parse_ssl_tlv(pool_t pool,
 			if (!client_cert_verified)
 				break;
 			conn->haproxy.cert_common_name =
-				p_strndup(pool, kv.data, kv.len);
+				haproxy_cn_parse(pool, event, kv.data, kv.len);
 			break;
 		}
 	}
