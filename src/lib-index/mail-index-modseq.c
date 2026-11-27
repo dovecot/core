@@ -292,25 +292,22 @@ mail_index_modseq_update_old_rec(struct mail_index_modseq_sync *ctx,
 static void mail_index_modseq_sync_init(struct mail_index_modseq_sync *ctx)
 {
 	struct mail_index_map *map = ctx->view->map;
-	const struct mail_index_ext *ext;
 	const struct mail_index_modseq_header *hdr;
 	const struct mail_transaction_header *thdr;
 	const void *tdata;
 	const char *reason;
-	uint32_t ext_map_idx;
 	uint32_t end_seq;
 	uoff_t end_offset;
 	uint64_t cur_modseq;
 	bool reset;
 	int ret;
 
-	if (!mail_index_map_get_ext_idx(map, ctx->view->index->modseq_ext_id,
-					&ext_map_idx))
-		i_unreached();
-	ext = array_idx(&map->extensions, ext_map_idx);
-
 	/* get the current highest_modseq. don't change any modseq below it. */
-	hdr = MAIL_INDEX_MAP_HDR_OFFSET(map, ext->hdr_offset);
+	hdr = mail_index_map_get_modseq_header(map);
+	if (hdr == NULL) {
+		/* the header has an unexpected size */
+		return;
+	}
 
 	/* Scan logs for updates between ext_hdr.log_* .. view position.
 	   There are two reasons why there could be any:
