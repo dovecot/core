@@ -180,7 +180,14 @@ int mail_transaction_log_move_to_memory(struct mail_transaction_log *log)
 		return mail_transaction_log_file_move_to_memory(log->head);
 	else {
 		file = mail_transaction_log_file_alloc_in_memory(log);
+		if (log->head != NULL) {
+			/* Allocating the file mapped the index, and its fsck
+			   created a log file. Use the in-memory file. */
+			log->head->refcount--;
+			log->head = NULL;
+		}
 		mail_transaction_log_set_head(log, file);
+		mail_transaction_logs_clean(log);
 		return 0;
 	}
 }

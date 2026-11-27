@@ -1553,6 +1553,65 @@ static void test_mail_index_view_verify_records(void)
 	test_end();
 }
 
+static void test_mail_index_open_fsck_with_short_log(void)
+{
+	struct {
+		struct mail_index_header hdr;
+		/* broken: record_offset is outside the record */
+		struct mail_index_ext_header ext;
+	} index_file = {
+		.hdr = {
+			.major_version = MAIL_INDEX_MAJOR_VERSION,
+			.minor_version = MAIL_INDEX_MINOR_VERSION,
+			.base_header_size = sizeof(index_file.hdr),
+			.header_size = sizeof(index_file),
+			.record_size = sizeof(struct mail_index_record),
+			.indexid = 1000000,
+			.uid_validity = 1,
+			.next_uid = 1,
+		},
+		.ext = { .record_offset = 24 },
+	};
+	struct mail_transaction_log_header log_hdr = {
+		.major_version = MAIL_TRANSACTION_LOG_MAJOR_VERSION,
+		.minor_version = MAIL_TRANSACTION_LOG_MINOR_VERSION,
+		.hdr_size = sizeof(log_hdr),
+		.indexid = 1000000,
+		.file_seq = 2,
+		.prev_file_seq = 1,
+		.create_stamp = 1000000,
+		.initial_modseq = 1,
+	};
+	struct mail_index *index;
+	struct mail_index_view *view;
+
+#ifndef WORDS_BIGENDIAN
+	index_file.hdr.compat_flags = MAIL_INDEX_COMPAT_LITTLE_ENDIAN;
+	log_hdr.compat_flags = MAIL_INDEX_COMPAT_LITTLE_ENDIAN;
+#endif
+	test_begin("mail index open fsck with a short log");
+	index = test_mail_index_init(TRUE);
+	test_mail_index_close(&index);
+	test_mail_index_write_file("test.dovecot.index",
+				   &index_file, sizeof(index_file));
+	/* the log file ends before its header does */
+	test_mail_index_write_file("test.dovecot.index.log", &log_hdr,
+		offsetof(struct mail_transaction_log_header, compat_flags) + 1);
+
+	/* fscking fails without a usable log, so the index is moved to
+	   memory, which fscks it again with a new log */
+	test_expect_error_string_n_times("test.dovecot.index", 8);
+	index = test_mail_index_open(FALSE);
+	test_expect_no_more_errors();
+	test_assert(MAIL_INDEX_IS_IN_MEMORY(index));
+	test_mail_index_append_uid(index, 1);
+	view = mail_index_view_open(index);
+	test_assert(mail_index_view_get_messages_count(view) == 1);
+	mail_index_view_close(&view);
+	test_mail_index_deinit(&index);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -1562,6 +1621,7 @@ int main(void)
 		test_mail_index_new_extension,
 		test_mail_index_corruption_message_count,
 		test_mail_index_corruption_record_size_zero,
+		test_mail_index_open_fsck_with_short_log,
 		test_mail_index_log_garbage_at_eof,
 		test_mail_index_log_rotate_at_close,
 		test_mail_index_map_fsck_fail_restores_map,
