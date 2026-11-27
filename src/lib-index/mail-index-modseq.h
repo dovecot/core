@@ -21,6 +21,12 @@ void mail_index_modseq_init(struct mail_index *index);
    changes are applied on top of it from dovecot.index.log. */
 void mail_index_modseq_hdr_snapshot_update(struct mail_index_map *map);
 
+/* Returns TRUE if the map has the modseq extension with the expected record
+   size and alignment. */
+bool mail_index_map_get_modseq_ext_idx(struct mail_index_map *map,
+				       uint32_t *idx_r);
+/* Returns NULL if the map has no usable modseq extension or its header has an
+   unexpected size. */
 const struct mail_index_modseq_header *
 mail_index_map_get_modseq_header(struct mail_index_map *map);
 uint64_t mail_index_map_modseq_get_highest(struct mail_index_map *map);

@@ -13,13 +13,30 @@ struct mail_index_modseq_sync {
 	struct mail_transaction_log_view *log_view;
 };
 
+static bool mail_index_modseq_ext_is_usable(const struct mail_index_ext *ext)
+{
+	/* the map checks that the records and the offset are aligned */
+	return ext->record_size == sizeof(uint64_t) &&
+		ext->record_align == sizeof(uint64_t);
+}
+
+bool mail_index_map_get_modseq_ext_idx(struct mail_index_map *map,
+				       uint32_t *idx_r)
+{
+	const struct mail_index_ext *ext;
+
+	if (!mail_index_map_get_ext_idx(map, map->index->modseq_ext_id, idx_r))
+		return FALSE;
+	ext = array_idx(&map->extensions, *idx_r);
+	return mail_index_modseq_ext_is_usable(ext);
+}
+
 static bool
 mail_index_view_has_modseqs(struct mail_index_view *view)
 {
 	/* Check the modseq extension intro. */
 	uint32_t ext_map_idx;
-	return mail_index_map_get_ext_idx(view->map, view->index->modseq_ext_id,
-					  &ext_map_idx);
+	return mail_index_map_get_modseq_ext_idx(view->map, &ext_map_idx);
 }
 
 void mail_index_modseq_init(struct mail_index *index)
@@ -41,6 +58,7 @@ void mail_index_modseq_enable(struct mail_index *index)
 	struct mail_index_transaction *trans;
 	struct mail_index_view *view;
 	struct mail_index_modseq_header hdr;
+	const struct mail_index_ext *ext;
 	uint32_t ext_map_idx;
 
 	if (mail_index_map_get_modseq_header(index->map) != NULL)
@@ -51,11 +69,20 @@ void mail_index_modseq_enable(struct mail_index *index)
 	trans = mail_index_transaction_begin(view, 0);
 	if (mail_index_map_get_ext_idx(index->map, index->modseq_ext_id,
 				       &ext_map_idx)) {
-		/* The header has an unexpected size, which can only
-		   happen if the index is corrupted. Fix the size, so
-		   the header can be updated again. */
-		mail_index_ext_resize_hdr(trans, index->modseq_ext_id,
-					  sizeof(hdr));
+		/* The header or the records have an unexpected size, which
+		   can only happen if the index is corrupted. Fix the sizes,
+		   so they can be updated again. */
+		ext = array_idx(&index->map->extensions, ext_map_idx);
+		if (!mail_index_modseq_ext_is_usable(ext)) {
+			/* The old record data isn't modseqs. If another
+			   process already repaired the extension, the reset
+			   and the rest of the changes are ignored. */
+			mail_index_ext_reset_inc(trans, index->modseq_ext_id,
+						 ext->reset_id, TRUE);
+		}
+		mail_index_ext_resize(trans, index->modseq_ext_id,
+				      sizeof(hdr), sizeof(uint64_t),
+				      sizeof(uint64_t));
 	}
 	i_zero(&hdr);
 	hdr.highest_modseq = mail_index_modseq_get_head(index);
@@ -88,7 +115,7 @@ mail_index_map_get_modseq_header(struct mail_index_map *map)
 	const struct mail_index_ext *ext;
 	uint32_t idx;
 
-	if (!mail_index_map_get_ext_idx(map, map->index->modseq_ext_id, &idx))
+	if (!mail_index_map_get_modseq_ext_idx(map, &idx))
 		return NULL;
 
 	ext = array_idx(&map->extensions, idx);
@@ -130,8 +157,7 @@ uint64_t mail_index_modseq_lookup(struct mail_index_view *view, uint32_t seq)
 		return mail_index_modseq_get_head(view->index);
 
 	rec = mail_index_lookup_full(view, seq, &map, NULL);
-	if (!mail_index_map_get_ext_idx(map, view->index->modseq_ext_id,
-					&ext_map_idx)) {
+	if (!mail_index_map_get_modseq_ext_idx(map, &ext_map_idx)) {
 		/* not enabled yet */
 		return mail_index_modseq_get_head(view->index);
 	}
@@ -166,8 +192,7 @@ int mail_index_modseq_set(struct mail_index_view *view,
 		return -1;
 
 	rec = MAIL_INDEX_REC_AT_SEQ(view->map, seq);
-	if (!mail_index_map_get_ext_idx(view->map, view->index->modseq_ext_id,
-					&ext_map_idx))
+	if (!mail_index_map_get_modseq_ext_idx(view->map, &ext_map_idx))
 		return -1;
 
 	ext = array_idx(&view->map->extensions, ext_map_idx);
@@ -190,9 +215,7 @@ mail_index_modseq_update(struct mail_index_modseq_sync *ctx,
 	uint32_t ext_map_idx;
 	uint64_t *modseqp;
 
-	if (!mail_index_map_get_ext_idx(ctx->view->map,
-					ctx->view->index->modseq_ext_id,
-					&ext_map_idx))
+	if (!mail_index_map_get_modseq_ext_idx(ctx->view->map, &ext_map_idx))
 		return;
 
 	ext = array_idx(&ctx->view->map->extensions, ext_map_idx);

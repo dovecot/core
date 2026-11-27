@@ -438,8 +438,7 @@ view_sync_get_log_lost_changes(struct mail_index_view_sync_ctx *ctx,
 	   want. get an atomic map to make sure these get removed. */
 	(void)mail_index_sync_get_atomic_map(&ctx->sync_map_ctx);
 
-	if (!mail_index_map_get_ext_idx(new_map, view->index->modseq_ext_id,
-					&ctx->lost_new_ext_idx))
+	if (!mail_index_map_get_modseq_ext_idx(new_map, &ctx->lost_new_ext_idx))
 		ctx->lost_new_ext_idx = UINT32_MAX;
 
 	i_array_init(&ctx->lost_flags, 64);

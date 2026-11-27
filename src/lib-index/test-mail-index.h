@@ -2,6 +2,7 @@
 #define TEST_MAIL_INDEX_H
 
 #include "ioloop.h"
+#include "write-full.h"
 #include "unlink-directory.h"
 #include "mail-index-private.h"
 #include "test-dir.h"
@@ -11,6 +12,19 @@
 static inline const char *test_mail_index_get_dir(void)
 {
 	return test_dir_prepend(TESTDIR_NAME);
+}
+
+static inline void
+test_mail_index_write_file(const char *fname, const void *data, size_t size)
+{
+	const char *path = t_strconcat(test_mail_index_get_dir(), "/",
+				       fname, NULL);
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd == -1)
+		i_fatal("open(%s) failed: %m", path);
+	if (write_full(fd, data, size) < 0)
+		i_fatal("write(%s) failed: %m", path);
+	i_close_fd(&fd);
 }
 
 static inline struct mail_index *test_mail_index_open(bool idx_initial_created)
