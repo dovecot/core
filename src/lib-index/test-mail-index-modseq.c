@@ -636,6 +636,45 @@ static void test_mail_index_modseq_intro_view_sync(void)
 	test_end();
 }
 
+static void test_mail_index_modseq_lookup_uncommitted_append(void)
+{
+	struct mail_index *index;
+	struct mail_index_view *view, *tview;
+	struct mail_index_transaction *trans;
+	uint32_t ext_id, seq;
+
+	test_begin("mail index modseq lookup of an uncommitted append");
+	index = test_mail_index_init(TRUE);
+	/* another extension before the modseqs moves them past the size of
+	   an appended record */
+	ext_id = mail_index_ext_register(index, "test", 0, sizeof(uint64_t),
+					 sizeof(uint64_t));
+	view = mail_index_view_open(index);
+	trans = mail_index_transaction_begin(view, 0);
+	mail_index_ext_resize(trans, ext_id, 0, sizeof(uint64_t),
+			      sizeof(uint64_t));
+	test_assert(mail_index_transaction_commit(&trans) == 0);
+	mail_index_view_close(&view);
+	mail_index_modseq_enable(index);
+
+	view = mail_index_view_open(index);
+	trans = mail_index_transaction_begin(view, 0);
+	/* fill the appends array, so the modseq read goes past it */
+	for (uint32_t uid = 1; uid <= 32; uid++)
+		mail_index_append(trans, uid, &seq);
+	tview = mail_index_transaction_open_updated_view(trans);
+	/* the first one would be read from a later appended record */
+	test_assert(mail_index_modseq_lookup(tview, 1) ==
+		    mail_index_modseq_get_highest(tview));
+	test_assert(mail_index_modseq_lookup(tview, seq) ==
+		    mail_index_modseq_get_highest(tview));
+	mail_index_view_close(&tview);
+	mail_index_transaction_rollback(&trans);
+	mail_index_view_close(&view);
+	test_mail_index_deinit(&index);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -646,6 +685,7 @@ int main(void)
 		test_mail_index_modseq_repair_twice,
 		test_mail_index_modseq_intro_without_hdr_update,
 		test_mail_index_modseq_intro_view_sync,
+		test_mail_index_modseq_lookup_uncommitted_append,
 		NULL
 	};
 	test_dir_init("mail-index-modseq");

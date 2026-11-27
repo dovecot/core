@@ -156,6 +156,13 @@ uint64_t mail_index_modseq_lookup(struct mail_index_view *view, uint32_t seq)
 	if (!mail_index_view_has_modseqs(view))
 		return mail_index_modseq_get_head(view->index);
 
+	if (seq > view->map->hdr.messages_count) {
+		/* A mail appended in a transaction view. It has no modseq
+		   yet, and its record isn't in the map. */
+		i_assert(seq <= mail_index_view_get_messages_count(view));
+		return mail_index_modseq_get_highest(view);
+	}
+
 	rec = mail_index_lookup_full(view, seq, &map, NULL);
 	if (!mail_index_map_get_modseq_ext_idx(map, &ext_map_idx)) {
 		/* not enabled yet */
