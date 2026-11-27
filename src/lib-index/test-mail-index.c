@@ -1612,6 +1612,44 @@ static void test_mail_index_open_fsck_with_short_log(void)
 	test_end();
 }
 
+static void test_mail_index_open_readonly_broken_without_log(void)
+{
+	struct mail_index_header hdr = {
+		.major_version = MAIL_INDEX_MAJOR_VERSION,
+		.minor_version = MAIL_INDEX_MINOR_VERSION,
+		.base_header_size = sizeof(hdr),
+		.header_size = sizeof(hdr),
+		.record_size = sizeof(struct mail_index_record),
+		.indexid = 1,
+		.uid_validity = 1,
+		.next_uid = 2,
+		/* there are no records */
+		.messages_count = 1,
+	};
+	struct mail_index *index;
+
+#ifndef WORDS_BIGENDIAN
+	hdr.compat_flags = MAIL_INDEX_COMPAT_LITTLE_ENDIAN;
+#endif
+	test_begin("mail index open read-only broken index without log");
+	index = test_mail_index_init(TRUE);
+	test_mail_index_close(&index);
+	i_unlink(t_strconcat(test_mail_index_get_dir(),
+			     "/test.dovecot.index.log", NULL));
+	test_mail_index_write_file("test.dovecot.index", &hdr, sizeof(hdr));
+
+	index = mail_index_alloc(NULL, test_mail_index_get_dir(),
+				 "test.dovecot.index");
+	/* fsck can't create a log, so the in-memory log can't be created */
+	test_expect_error_string_n_times("test.dovecot.index", 7);
+	test_assert(mail_index_open(index, MAIL_INDEX_OPEN_FLAG_CREATE |
+				    MAIL_INDEX_OPEN_FLAG_READONLY) < 0);
+	test_expect_no_more_errors();
+	mail_index_free(&index);
+	test_mail_index_delete();
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -1622,6 +1660,7 @@ int main(void)
 		test_mail_index_corruption_message_count,
 		test_mail_index_corruption_record_size_zero,
 		test_mail_index_open_fsck_with_short_log,
+		test_mail_index_open_readonly_broken_without_log,
 		test_mail_index_log_garbage_at_eof,
 		test_mail_index_log_rotate_at_close,
 		test_mail_index_map_fsck_fail_restores_map,

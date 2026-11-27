@@ -369,7 +369,7 @@ mail_transaction_log_file_alloc_in_memory(struct mail_transaction_log *log)
 
 	file = mail_transaction_log_file_alloc(log, MEMORY_LOG_NAME);
 	if (mail_transaction_log_init_hdr(log, &file->hdr) < 0) {
-		i_free(file);
+		mail_transaction_log_file_free(&file);
 		return NULL;
 	}
 
