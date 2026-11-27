@@ -281,7 +281,8 @@ int master_service_haproxy_parse_tlv(pool_t pool, struct event *event,
                 switch(kv.type) {
 		case PP2_TYPE_ALPN:
 			conn->haproxy.alpn_size = kv.len;
-			conn->haproxy.alpn = p_memdup(pool, kv.data, kv.len);
+			conn->haproxy.alpn = kv.len == 0 ? NULL :
+				p_memdup(pool, kv.data, kv.len);
 			break;
                 case PP2_TYPE_AUTHORITY:
                         /* store hostname somewhere */

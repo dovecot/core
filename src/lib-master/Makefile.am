@@ -52,6 +52,7 @@ pkginc_lib_HEADERS = $(headers)
 
 test_programs = \
 	test-event-stats \
+	test-master-service-haproxy \
 	test-master-service-settings \
 	test-stats-client
 
@@ -78,6 +79,10 @@ test_event_stats_DEPENDENCIES = $(test_deps)
 test_stats_client_SOURCES = test-stats-client.c
 test_stats_client_LDADD = $(test_libs) $(LIBDOVECOT_TEST_LIBS)
 test_stats_client_DEPENDENCIES = $(test_deps)
+
+test_master_service_haproxy_SOURCES = test-master-service-haproxy.c
+test_master_service_haproxy_LDADD = $(test_libs) $(LIBDOVECOT_TEST_LIBS)
+test_master_service_haproxy_DEPENDENCIES = $(test_deps)
 
 test_master_service_settings_SOURCES = test-master-service-settings.c
 test_master_service_settings_LDADD = $(test_libs) $(LIBDOVECOT_TEST_LIBS)
