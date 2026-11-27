@@ -210,8 +210,17 @@ bool mail_index_hdr_check_indexid(struct mail_index *index,
 	if (hdr->indexid == index->indexid)
 		return TRUE;
 
-	if (mail_transaction_log_has_changed(index->log, TRUE,
-					     &reason) != 0) {
+	if (index->log->head == NULL) {
+		/* There's no log to check whether the index was recreated.
+		   Delete only a file with indexid=0, which is never written. */
+		if (hdr->indexid != 0) {
+			mail_index_set_error(index, "Index file %s: "
+				"indexid changed: %u -> %u",
+				index->filepath, index->indexid, hdr->indexid);
+			return FALSE;
+		}
+	} else if (mail_transaction_log_has_changed(index->log, TRUE,
+						    &reason) != 0) {
 		/* Transaction log has either changed, or there was some IO
 		   error when doing the check. Either way, we can't continue. */
 		return FALSE;

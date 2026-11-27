@@ -1650,6 +1650,150 @@ static void test_mail_index_open_readonly_broken_without_log(void)
 	test_end();
 }
 
+static void test_mail_index_write_index_file(struct mail_index *index)
+{
+	struct mail_index_sync_ctx *sync_ctx;
+	struct mail_index_view *view;
+	struct mail_index_transaction *trans;
+
+	test_assert(mail_index_sync_begin(index, &sync_ctx, &view,
+					  &trans, 0) > 0);
+	mail_index_write(index, FALSE, "test");
+	test_assert(mail_index_sync_commit(&sync_ctx) == 0);
+}
+
+static void test_mail_index_open_zero_indexid(void)
+{
+	static const struct {
+		uint32_t messages_count;
+		bool keep_log;
+		bool readonly;
+	} tests[] = {
+		{ 10, FALSE, FALSE },
+		/* large enough for dovecot.index to be mmap()ed */
+		{ 10000, FALSE, FALSE },
+		{ 10, TRUE, FALSE },
+		{ 10, FALSE, TRUE },
+	};
+	const char *path = t_strconcat(test_mail_index_get_dir(),
+				       "/test.dovecot.index", NULL);
+	struct mail_index *index;
+	struct mail_index_view *view;
+	struct mail_index_transaction *trans;
+	struct stat st;
+	uint32_t seq, uid, count, zero = 0, uid_validity = 1234;
+	int fd;
+
+	test_begin("mail index open with zero indexid");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		count = tests[i].messages_count;
+		index = test_mail_index_init(TRUE);
+		view = mail_index_view_open(index);
+		trans = mail_index_transaction_begin(view,
+				MAIL_INDEX_TRANSACTION_FLAG_EXTERNAL);
+		mail_index_update_header(trans,
+			offsetof(struct mail_index_header, uid_validity),
+			&uid_validity, sizeof(uid_validity), TRUE);
+		for (uid = 1; uid <= count; uid++)
+			mail_index_append(trans, uid, &seq);
+		test_assert_idx(mail_index_transaction_commit(&trans) == 0, i);
+		mail_index_view_close(&view);
+		test_mail_index_write_index_file(index);
+		test_mail_index_close(&index);
+
+		/* indexid=0 and a messages_count that needs fsck */
+		fd = open(path, O_RDWR);
+		if (fd == -1)
+			i_fatal("open(%s) failed: %m", path);
+		count++;
+		test_assert_idx(pwrite(fd, &zero, sizeof(zero),
+			offsetof(struct mail_index_header, indexid)) ==
+			sizeof(zero), i);
+		test_assert_idx(pwrite(fd, &count, sizeof(count),
+			offsetof(struct mail_index_header, messages_count)) ==
+			sizeof(count), i);
+		i_close_fd(&fd);
+		if (!tests[i].keep_log)
+			i_unlink(t_strconcat(path, ".log", NULL));
+
+		if (tests[i].readonly) {
+			/* the open fails, and the file isn't deleted */
+			test_expect_error_string_n_times(
+				"test.dovecot.index", 5);
+			index = mail_index_alloc(NULL,
+				test_mail_index_get_dir(), "test.dovecot.index");
+			test_assert_idx(mail_index_open(index,
+				MAIL_INDEX_OPEN_FLAG_CREATE |
+				MAIL_INDEX_OPEN_FLAG_READONLY) < 0, i);
+			test_expect_no_more_errors();
+			test_assert_idx(stat(path, &st) == 0, i);
+			mail_index_free(&index);
+			test_mail_index_delete();
+			continue;
+		}
+
+		/* the index file is deleted, the log is kept */
+		if (tests[i].keep_log)
+			test_expect_error_string("indexid changed: 1 -> 0 - deleting");
+		else {
+			test_expect_error_string_n_times(
+				"test.dovecot.index", 4);
+		}
+		index = test_mail_index_open(!tests[i].keep_log);
+		test_expect_no_more_errors();
+		test_assert_idx(stat(path, &st) < 0 && errno == ENOENT, i);
+		test_mail_index_append_uid(index, count);
+		view = mail_index_view_open(index);
+		test_assert_idx(mail_index_view_get_messages_count(view) ==
+				(tests[i].keep_log ? count : 1), i);
+		mail_index_view_close(&view);
+		test_mail_index_deinit(&index);
+	}
+	test_end();
+}
+
+static void test_mail_index_indexid_changed_without_log(void)
+{
+	const char *path = t_strconcat(test_mail_index_get_dir(),
+				       "/test.dovecot.index", NULL);
+	struct mail_index *index, *index2;
+	struct mail_index_view *view;
+	struct stat st;
+
+	test_begin("mail index indexid changed without log");
+	index = test_mail_index_init(TRUE);
+	test_mail_index_append_uid(index, 1);
+	test_mail_index_write_index_file(index);
+	/* the index has no log, as while opening it. Getting the mismatch
+	   inside the log creation needs a race, so this reads the index. */
+	mail_transaction_log_close(index->log);
+
+	/* another process recreates the index with a new indexid */
+	i_unlink(path);
+	i_unlink(t_strconcat(path, ".log", NULL));
+	ioloop_time = 2;
+	index2 = test_mail_index_open(TRUE);
+	test_mail_index_append_uid(index2, 1);
+	test_mail_index_write_index_file(index2);
+	test_mail_index_close(&index2);
+
+	/* the new index isn't deleted */
+	test_expect_error_string("indexid changed: 1 -> 2");
+	test_assert(mail_index_map(index, MAIL_INDEX_SYNC_HANDLER_HEAD) < 0);
+	test_expect_no_more_errors();
+	test_assert(stat(path, &st) == 0);
+	test_mail_index_close(&index);
+
+	/* the next open uses it */
+	index = test_mail_index_open(FALSE);
+	test_assert(index->indexid == 2);
+	view = mail_index_view_open(index);
+	test_assert(mail_index_view_get_messages_count(view) == 1);
+	mail_index_view_close(&view);
+	test_mail_index_deinit(&index);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -1661,6 +1805,8 @@ int main(void)
 		test_mail_index_corruption_record_size_zero,
 		test_mail_index_open_fsck_with_short_log,
 		test_mail_index_open_readonly_broken_without_log,
+		test_mail_index_open_zero_indexid,
+		test_mail_index_indexid_changed_without_log,
 		test_mail_index_log_garbage_at_eof,
 		test_mail_index_log_rotate_at_close,
 		test_mail_index_map_fsck_fail_restores_map,
