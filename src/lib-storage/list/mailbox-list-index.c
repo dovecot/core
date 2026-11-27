@@ -1023,6 +1023,19 @@ int mailbox_list_index_refresh_force(struct mailbox_list *list)
 	return ret;
 }
 
+static void mailbox_list_index_refresh_timeout(struct mailbox_list *list);
+
+static void mailbox_list_index_refresh_timer_add(struct mailbox_list *list)
+{
+	struct mailbox_list_index *ilist = INDEX_LIST_CONTEXT_REQUIRE(list);
+
+	if (ilist->to_refresh == NULL) {
+		ilist->to_refresh =
+			timeout_add(MAILBOX_LIST_INDEX_REFRESH_DELAY_MSECS,
+				    mailbox_list_index_refresh_timeout, list);
+	}
+}
+
 static void mailbox_list_index_refresh_timeout(struct mailbox_list *list)
 {
 	struct mailbox_list_index *ilist = INDEX_LIST_CONTEXT_REQUIRE(list);
@@ -1062,11 +1075,7 @@ void mailbox_list_index_refresh_later(struct mailbox_list *list)
 	}
 	mail_index_view_close(&view);
 
-	if (ilist->to_refresh == NULL) {
-		ilist->to_refresh =
-			timeout_add(MAILBOX_LIST_INDEX_REFRESH_DELAY_MSECS,
-				    mailbox_list_index_refresh_timeout, list);
-	}
+	mailbox_list_index_refresh_timer_add(list);
 }
 
 static int
