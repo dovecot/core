@@ -174,6 +174,15 @@ static inline const char *
 json_value_get_str(const struct json_value *jvalue)
 {
 	i_assert(jvalue != NULL);
+	/* An integer number has no string buffer; format it like
+	   json_value_as_str() does. A DATA value contains NUL bytes and
+	   cannot be a C string, so return NULL instead of aborting.
+	   STREAM content still aborts: a caller that may see it must use
+	   json_tree_node_get_str_istream(). */
+	if (jvalue->content_type == JSON_CONTENT_TYPE_INTEGER)
+		return t_strdup_printf("%"PRIdMAX, jvalue->content.intnum);
+	if (jvalue->content_type == JSON_CONTENT_TYPE_DATA)
+		return NULL;
 	i_assert(jvalue->content_type == JSON_CONTENT_TYPE_STRING);
 	return jvalue->content.str;
 }
@@ -186,6 +195,9 @@ json_value_as_str(const struct json_value *jvalue)
 		break;
 	case JSON_CONTENT_TYPE_INTEGER:
 		return t_strdup_printf("%"PRIdMAX, jvalue->content.intnum);
+	case JSON_CONTENT_TYPE_DATA:
+		/* Contains NUL bytes; cannot be a C string. */
+		return NULL;
 	default:
 		i_unreached();
 	}
@@ -202,6 +214,10 @@ json_value_get_data(const struct json_value *jvalue, size_t *size_r)
 	case JSON_CONTENT_TYPE_DATA:
 		*size_r = jvalue->content.data->size;
 		return jvalue->content.data->data;
+	case JSON_CONTENT_TYPE_INTEGER:
+		/* No byte buffer exists for an integer number. */
+		*size_r = 0;
+		return NULL;
 	default:
 		break;
 	}
@@ -315,7 +331,11 @@ json_node_get_str(const struct json_node *jnode)
 	case JSON_TYPE_NULL:
 		return "null";
 	default:
-		i_unreached();
+		/* Object, array, or no value: not representable as a
+		   string. Return NULL instead of aborting, like the other
+		   json_tree_node_get_*() accessors do on a wrong node
+		   type. */
+		return NULL;
 	}
 	return json_value_get_str(&jnode->value);
 }
@@ -335,7 +355,8 @@ json_node_as_str(const struct json_node *jnode)
 	case JSON_TYPE_NULL:
 		return "null";
 	default:
-		i_unreached();
+		/* See json_node_get_str() above. */
+		return NULL;
 	}
 	return json_value_as_str(&jnode->value);
 }
@@ -364,7 +385,9 @@ json_node_get_data(const struct json_node *jnode, size_t *size_r)
 		*size_r = strlen(literal);
 		return (const unsigned char *)literal;
 	default:
-		i_unreached();
+		/* See json_node_get_str() above. */
+		*size_r = 0;
+		return NULL;
 	}
 	return json_value_get_data(&jnode->value, size_r);
 }

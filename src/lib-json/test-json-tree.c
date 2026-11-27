@@ -1139,6 +1139,157 @@ test_json_tree_node_add_string_stream_nonseekable_fatal(unsigned int stage)
 	return FATAL_TEST_FINISHED;
 }
 
+static void test_json_tree_node_wrong_type(void)
+{
+	struct json_tree *jtree;
+	struct json_tree_node *root, *jtnode;
+
+	/* member/child accessors on a string node */
+	test_begin("json tree node wrong type - string");
+	jtree = json_tree_create();
+	root = json_tree_get_root(jtree);
+	jtnode = json_tree_node_add_string(root, NULL, "frop");
+	test_assert(json_tree_is_string(jtree));
+	test_assert(json_tree_node_get_member(jtnode, "frop") == NULL);
+	test_assert(json_tree_node_get_child(jtnode) == NULL);
+	test_assert(json_tree_node_get_nth_child(jtnode, 0) == NULL);
+	test_assert_ucmp(json_tree_node_get_child_count(jtnode), ==, 0);
+	test_assert(json_tree_node_get_child_with(jtnode, "frop",
+						  "frop") == NULL);
+	json_tree_unref(&jtree);
+	test_end();
+
+	/* member accessor on an array node */
+	test_begin("json tree node wrong type - array");
+	jtree = json_tree_create_array(&root);
+	test_assert(json_tree_is_array(jtree));
+	test_assert(json_tree_node_get_member(root, "frop") == NULL);
+	json_tree_unref(&jtree);
+	test_end();
+
+	/* member/child accessors on a number node */
+	test_begin("json tree node wrong type - number");
+	jtree = json_tree_create();
+	root = json_tree_get_root(jtree);
+	jtnode = json_tree_node_add_number_int(root, NULL, 123);
+	test_assert(json_tree_is_number(jtree));
+	test_assert(json_tree_node_get_member(jtnode, "frop") == NULL);
+	test_assert(json_tree_node_get_child(jtnode) == NULL);
+	test_assert(json_tree_node_get_nth_child(jtnode, 0) == NULL);
+	test_assert_ucmp(json_tree_node_get_child_count(jtnode), ==, 0);
+	test_assert(json_tree_node_get_child_with(jtnode, "frop",
+						  "frop") == NULL);
+	json_tree_unref(&jtree);
+	test_end();
+
+	/* member/child accessors on a non-object member of an object */
+	test_begin("json tree node wrong type - member");
+	jtree = json_tree_create_object(&root);
+	jtnode = json_tree_node_add_string(root, "frop", "friep");
+	test_assert(json_tree_node_get_member(root, "frop") == jtnode);
+	test_assert(json_tree_node_get_member(jtnode, "frop") == NULL);
+	test_assert(json_tree_node_get_child(jtnode) == NULL);
+	test_assert(json_tree_node_get_nth_child(jtnode, 0) == NULL);
+	test_assert_ucmp(json_tree_node_get_child_count(jtnode), ==, 0);
+	test_assert(json_tree_node_get_child_with(jtnode, "frop",
+						  "friep") == NULL);
+	json_tree_unref(&jtree);
+	test_end();
+}
+
+/* json_tree_node_get_str()/as_str()/get_data() must return NULL on a node
+   whose type cannot be represented as a string (object, array), instead of
+   aborting in json_value_get_str()/as_str()/get_data(). A number stored as
+   an integer is representable: get_str()/as_str() return its decimal form,
+   while get_data() has no byte buffer for it and returns NULL. A string
+   stored as DATA (it contains a NUL) cannot be a C string either, so
+   get_str()/as_str() return NULL while get_data() returns the bytes.
+   STREAM content still aborts - see
+   test_json_tree_node_get_str_stream_fatal(). */
+static void test_json_tree_node_get_str_wrong_type(void)
+{
+	static const unsigned char data[] = "A\0B";
+	struct json_tree *jtree;
+	struct json_tree_node *root, *jtnode;
+	size_t size;
+
+	/* object node */
+	test_begin("json tree node get_str wrong type - object");
+	jtree = json_tree_create_object(&root);
+	test_assert(json_tree_node_get_str(root) == NULL);
+	test_assert(json_tree_node_as_str(root) == NULL);
+	size = 123;
+	test_assert(json_tree_node_get_data(root, &size) == NULL);
+	test_assert(size == 0);
+	json_tree_unref(&jtree);
+	test_end();
+
+	/* array node */
+	test_begin("json tree node get_str wrong type - array");
+	jtree = json_tree_create_array(&root);
+	test_assert(json_tree_node_get_str(root) == NULL);
+	test_assert(json_tree_node_as_str(root) == NULL);
+	size = 123;
+	test_assert(json_tree_node_get_data(root, &size) == NULL);
+	test_assert(size == 0);
+	json_tree_unref(&jtree);
+	test_end();
+
+	/* number node stored as an integer */
+	test_begin("json tree node get_str wrong type - number int");
+	jtree = json_tree_create();
+	root = json_tree_get_root(jtree);
+	jtnode = json_tree_node_add_number_int(root, NULL, 123);
+	test_assert_strcmp(json_tree_node_get_str(jtnode), "123");
+	test_assert_strcmp(json_tree_node_as_str(jtnode), "123");
+	size = 123;
+	test_assert(json_tree_node_get_data(jtnode, &size) == NULL);
+	test_assert(size == 0);
+	json_tree_unref(&jtree);
+	test_end();
+
+	/* number node stored as a string */
+	test_begin("json tree node get_str wrong type - number str");
+	jtree = json_tree_create();
+	root = json_tree_get_root(jtree);
+	jtnode = json_tree_node_add_number_str(root, NULL, "1.5");
+	test_assert_strcmp(json_tree_node_get_str(jtnode), "1.5");
+	test_assert_strcmp(json_tree_node_as_str(jtnode), "1.5");
+	size = 0;
+	test_assert(json_tree_node_get_data(jtnode, &size) != NULL);
+	test_assert(size == 3);
+	json_tree_unref(&jtree);
+	test_end();
+
+	/* string node stored as DATA (contains a NUL) */
+	test_begin("json tree node get_str wrong type - data");
+	jtree = json_tree_create();
+	root = json_tree_get_root(jtree);
+	jtnode = json_tree_node_add_data(root, NULL, data, sizeof(data)-1);
+	test_assert(json_tree_node_get_str(jtnode) == NULL);
+	test_assert(json_tree_node_as_str(jtnode) == NULL);
+	size = 0;
+	test_assert(json_tree_node_get_data(jtnode, &size) != NULL);
+	test_assert(size == sizeof(data)-1);
+	test_assert(memcmp(json_tree_node_get_data(jtnode, &size),
+			   data, sizeof(data)-1) == 0);
+	json_tree_unref(&jtree);
+	test_end();
+
+	/* true/false/null keep their literal forms */
+	test_begin("json tree node get_str wrong type - literals");
+	jtree = json_tree_create_object(&root);
+	jtnode = json_tree_node_add_true(root, "t");
+	test_assert_strcmp(json_tree_node_get_str(jtnode), "true");
+	test_assert_strcmp(json_tree_node_as_str(jtnode), "true");
+	jtnode = json_tree_node_add_false(root, "f");
+	test_assert_strcmp(json_tree_node_get_str(jtnode), "false");
+	jtnode = json_tree_node_add_null(root, "n");
+	test_assert_strcmp(json_tree_node_get_str(jtnode), "null");
+	json_tree_unref(&jtree);
+	test_end();
+}
+
 int main(int argc, char *argv[])
 {
 	int c;
@@ -1150,6 +1301,8 @@ int main(int argc, char *argv[])
 		test_json_tree_node_value,
 		test_json_tree_walker_from_node,
 		test_json_tree_walker,
+		test_json_tree_node_wrong_type,
+		test_json_tree_node_get_str_wrong_type,
 		NULL
 	};
 	static enum fatal_test_state (*fatal_functions[])(unsigned int) = {

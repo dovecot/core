@@ -127,11 +127,14 @@ struct json_tree_node *
 json_tree_node_get_child_with(const struct json_tree_node *jtnode,
 			      const char *key, const char *value);
 
-/* Panics if the node's content type is STREAM rather than STRING - which a
-   string node can be if it came from json_istream_read_tree_lazy_strings()
-   and was at or above the lazy-string threshold. Use
-   json_tree_node_get_str_istream() (or check the content type) for trees
-   that may have been built that way. */
+/* Returns NULL if the node cannot be represented as a NUL-terminated
+   string: an object/array node, a number stored as an integer (use
+   json_tree_node_get_intmax() for that), a string stored as DATA (it
+   contains NUL bytes; use json_tree_node_get_data()), or a string stored
+   as STREAM content - which json_tree_node_get_str() historically aborted
+   on and still does (see the get_str STREAM fatal test); use
+   json_tree_node_get_str_istream() for trees that may have been built
+   with json_istream_read_tree_lazy_strings(). */
 static inline const char *
 json_tree_node_get_str(const struct json_tree_node *jtnode)
 {
@@ -154,14 +157,21 @@ int
 json_tree_node_get_str_istream(const struct json_tree_node *jtnode,
 			       struct istream **stream_r);
 
-/* Panics on STREAM content - see json_tree_node_get_str() above. */
+/* Returns the raw bytes of a string/number/boolean/null node, or NULL
+   (with *size_r set to 0) for an object/array node, a number stored as an
+   integer, or a string stored as STREAM content (see
+   json_tree_node_get_str() above). */
 static inline const unsigned char *
 json_tree_node_get_data(const struct json_tree_node *jtnode, size_t *size_r)
 {
 	return json_node_get_data(json_tree_node_get(jtnode), size_r);
 }
 
-/* Panics on STREAM content - see json_tree_node_get_str() above. */
+/* As json_tree_node_get_str(), but numbers are always returned in decimal
+   form (including integers) instead of NULL. Returns NULL for
+   object/array nodes and for strings stored as DATA or STREAM content;
+   use json_tree_node_get_data() or json_tree_node_get_str_istream() for
+   those. */
 static inline const char *
 json_tree_node_as_str(const struct json_tree_node *jtnode)
 {

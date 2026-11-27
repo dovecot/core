@@ -4,6 +4,7 @@
 #include "ioloop.h"
 #include "istream.h"
 #include "str.h"
+#include "strescape.h"
 #include "http-client.h"
 #include "http-url.h"
 #include "json-istream.h"
@@ -106,8 +107,16 @@ void oauth2_request_parse_json(struct oauth2_request *req)
 			struct oauth2_field *field =
 				array_append_space(&req->fields);
 			field->name = p_strdup(req->pool, jnode.name);
-			field->value = p_strdup(req->pool,
-						json_node_get_str(&jnode));
+			/* Field values are tab-joined multi-value strings
+			   downstream (e.g. the "aud" audience check splits
+			   them with t_strsplit_tabescaped()), so a literal
+			   tab inside a value must be escaped here, the same
+			   way oauth2_jwt_copy_fields() escapes JWT fields.
+			   Otherwise a tab in an introspection response's
+			   "aud" would act as an audience separator. */
+			const char *value = json_node_get_str(&jnode);
+			field->value = p_strdup(req->pool, value == NULL ?
+						NULL : str_tabescape(value));
 		}
 	}
 

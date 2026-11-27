@@ -95,6 +95,24 @@ static int parse_jwt_token(struct oauth2_request *req, const char *token,
 				    error_r);
 }
 
+static int parse_jwt_token_client_id(struct oauth2_request *req,
+				     const char *token, const char *client_id,
+				     bool *is_jwt_r, const char **error_r)
+{
+	struct oauth2_settings set;
+
+	i_zero(&set);
+	set.key_dict = keys_dict;
+	set.key_cache = key_cache;
+	set.client_id = client_id;
+	i_zero(req);
+	req->pool = pool_datastack_create();
+	req->set = &set;
+	t_array_init(&req->fields, 8);
+	return oauth2_try_parse_jwt(&set, token, &req->fields, is_jwt_r,
+				    error_r);
+}
+
 static void test_jwt_token(const char *token)
 {
 	/* then see what the parser likes it */
@@ -650,6 +668,222 @@ static void test_jwt_broken_token(void)
 		test_assert_idx(test_case->is_jwt == is_jwt, i);
 		test_assert_idx(error != NULL, i);
 	} T_END;
+
+	test_end();
+}
+
+static void test_jwt_non_object_root(void)
+{
+	/* A JWT whose header or body JSON root is not an object used to
+	   abort the auth worker in json_tree_node_get_member() instead of
+	   returning an error. The header and body are both parsed before
+	   the signature is verified, so an unauthenticated token reaches
+	   this. Such tokens must be rejected with an error. */
+	static const struct {
+		const char *header_json;
+		const char *body_json;
+		bool is_jwt;
+		const char *error;
+	} test_cases[] = {
+		{ /* array as header root */
+			.header_json = "[]",
+			.body_json = "{\"sub\":\"testuser\",\"exp\":9999999999}",
+			.is_jwt = FALSE,
+			.error = "JWT header is not a JSON object",
+		},
+		{ /* string as header root */
+			.header_json = "\"x\"",
+			.body_json = "{\"sub\":\"testuser\",\"exp\":9999999999}",
+			.is_jwt = FALSE,
+			.error = "JWT header is not a JSON object",
+		},
+		{ /* number as header root */
+			.header_json = "123",
+			.body_json = "{\"sub\":\"testuser\",\"exp\":9999999999}",
+			.is_jwt = FALSE,
+			.error = "JWT header is not a JSON object",
+		},
+		{ /* true as header root */
+			.header_json = "true",
+			.body_json = "{\"sub\":\"testuser\",\"exp\":9999999999}",
+			.is_jwt = FALSE,
+			.error = "JWT header is not a JSON object",
+		},
+		{ /* false as header root */
+			.header_json = "false",
+			.body_json = "{\"sub\":\"testuser\",\"exp\":9999999999}",
+			.is_jwt = FALSE,
+			.error = "JWT header is not a JSON object",
+		},
+		{ /* null as header root */
+			.header_json = "null",
+			.body_json = "{\"sub\":\"testuser\",\"exp\":9999999999}",
+			.is_jwt = FALSE,
+			.error = "JWT header is not a JSON object",
+		},
+		{ /* array as body root */
+			.header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
+			.body_json = "[]",
+			.is_jwt = TRUE,
+			.error = "JWT body is not a JSON object",
+		},
+		{ /* string as body root */
+			.header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
+			.body_json = "\"x\"",
+			.is_jwt = TRUE,
+			.error = "JWT body is not a JSON object",
+		},
+		{ /* number as body root */
+			.header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
+			.body_json = "123",
+			.is_jwt = TRUE,
+			.error = "JWT body is not a JSON object",
+		},
+		{ /* true as body root */
+			.header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
+			.body_json = "true",
+			.is_jwt = TRUE,
+			.error = "JWT body is not a JSON object",
+		},
+		{ /* false as body root */
+			.header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
+			.body_json = "false",
+			.is_jwt = TRUE,
+			.error = "JWT body is not a JSON object",
+		},
+		{ /* null as body root */
+			.header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
+			.body_json = "null",
+			.is_jwt = TRUE,
+			.error = "JWT body is not a JSON object",
+		},
+		{ /* object as 'sub' field */
+			.header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
+			.body_json = "{\"sub\":{\"x\":1},\"exp\":9999999999}",
+			.is_jwt = TRUE,
+			.error = "Missing 'sub' field",
+		},
+		{ /* array as 'sub' field */
+			.header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
+			.body_json = "{\"sub\":[\"a\"],\"exp\":9999999999}",
+			.is_jwt = TRUE,
+			.error = "Missing 'sub' field",
+		},
+		{ /* array as 'alg' field */
+			.header_json = "{\"alg\":[\"HS256\"],\"typ\":\"JWT\"}",
+			.body_json = "{\"sub\":\"testuser\",\"exp\":9999999999}",
+			.is_jwt = FALSE,
+			.error = "Cannot find 'alg' field",
+		},
+	};
+
+	test_begin("JWT non-object root");
+	for (unsigned int i = 0; i < N_ELEMENTS(test_cases); i++) T_BEGIN {
+		buffer_t *tokenbuf = t_str_new(128);
+		base64url_encode_str(test_cases[i].header_json, tokenbuf);
+		str_append_c(tokenbuf, '.');
+		base64url_encode_str(test_cases[i].body_json, tokenbuf);
+		str_append(tokenbuf, ".AAAA");
+
+		struct oauth2_request req;
+		const char *error = NULL;
+		bool is_jwt;
+		test_assert_idx(parse_jwt_token(&req, str_c(tokenbuf),
+						&is_jwt, &error) != 0, i);
+		test_assert_idx(is_jwt == test_cases[i].is_jwt, i);
+		test_assert_idx(error != NULL, i);
+		test_assert_strcmp_idx(error, test_cases[i].error, i);
+	} T_END;
+	test_end();
+}
+
+static void test_jwt_aud_single_string(void)
+{
+	/* get_field_multiple() tab-escapes array elements when joining
+	   them, but returned a single-string "aud" value as-is. The
+	   caller splits the result with t_strsplit_tabescaped() to match
+	   client_id, so a literal tab inside a single-string "aud" acted
+	   as an audience separator: a token issued for "other" with aud
+	   "other\t<client_id>" falsely matched client_id. The single
+	   string must be escaped the same way as the array elements. */
+	test_begin("JWT single-string aud tab escaping");
+	time_t now = time(NULL);
+	ARRAY_TYPE(oauth2_field) fields;
+	t_array_init(&fields, 8);
+
+	struct {
+		const char *aud;
+		bool valid;
+	} test_cases[] = {
+		{ /* tab inside a single-string aud must not split it */
+			.aud = "other\tvictim",
+			.valid = FALSE,
+		},
+		{ /* plain single-string aud still matches */
+			.aud = "victim",
+			.valid = TRUE,
+		},
+		{ /* leading tab must not create an empty audience that
+		     is then ignored in favour of the real one */
+			.aud = "\tvictim",
+			.valid = FALSE,
+		},
+	};
+
+	for (unsigned int i = 0; i < N_ELEMENTS(test_cases); i++) T_BEGIN {
+		struct oauth2_field *field;
+		struct oauth2_request req;
+		const char *error = NULL;
+		bool is_jwt;
+
+		array_clear(&fields);
+		field = array_append_space(&fields);
+		field->name = "sub";
+		field->value = "testuser";
+		field = array_append_space(&fields);
+		field->name = "aud";
+		field->value = test_cases[i].aud;
+
+		buffer_t *token = create_jwt_token_fields("HS256", now+500,
+							  now-500, 0, &fields);
+		sign_jwt_token_hs256(token, hs_sign_key);
+
+		if (test_cases[i].valid) {
+			test_assert_idx(parse_jwt_token_client_id(
+				&req, str_c(token), "victim", &is_jwt,
+				&error) == 0, i);
+			test_assert_idx(is_jwt == TRUE, i);
+			test_assert_idx(error == NULL, i);
+		} else {
+			test_assert_idx(parse_jwt_token_client_id(
+				&req, str_c(token), "victim", &is_jwt,
+				&error) != 0, i);
+			test_assert_idx(is_jwt == TRUE, i);
+			test_assert_strcmp_idx(error,
+				"client_id not found in aud field", i);
+		}
+	} T_END;
+
+	/* Array audiences keep working: each element is an audience,
+	   including one that itself contains a literal tab. */
+	buffer_t *tokenbuf = t_str_new(128);
+	base64url_encode_str("{\"alg\":\"HS256\",\"typ\":\"JWT\"}", tokenbuf);
+	str_append_c(tokenbuf, '.');
+	base64url_encode_str(t_strdup_printf("{\"sub\":\"testuser\","
+					     "\"aud\":[\"other\",\"victim\"],"
+					     "\"exp\":%"PRIdTIME_T","
+					     "\"iat\":%"PRIdTIME_T"}",
+					     now+500, now-500),
+			     tokenbuf);
+	sign_jwt_token_hs256(tokenbuf, hs_sign_key);
+	struct oauth2_request req;
+	const char *error = NULL;
+	bool is_jwt;
+	test_assert(parse_jwt_token_client_id(&req, str_c(tokenbuf),
+					      "victim", &is_jwt,
+					      &error) == 0);
+	test_assert(is_jwt == TRUE);
+	test_assert(error == NULL);
 
 	test_end();
 }
@@ -1619,6 +1853,8 @@ int main(void)
 		test_jwt_valid_token,
 		test_jwt_bad_valid_token,
 		test_jwt_broken_token,
+		test_jwt_non_object_root,
+		test_jwt_aud_single_string,
 		test_jwt_unsupported_alg,
 		test_jwt_dates,
 		test_jwt_key_files,

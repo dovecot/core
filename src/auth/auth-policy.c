@@ -281,7 +281,7 @@ static void auth_policy_parse_response(struct policy_lookup_ctx *context)
 			if (!json_node_is_string(&jnode))
 				break;
 			value = json_node_get_str(&jnode);
-			if (*value != '\0')
+			if (value != NULL && *value != '\0')
 				context->message = p_strdup(context->pool, value);
 		}
 		json_istream_skip(context->json_input);

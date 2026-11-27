@@ -143,8 +143,14 @@ get_field_multiple(const struct json_tree *tree, const char *key)
 	value_node = json_tree_node_get_member(root, key);
 	if (value_node == NULL || json_tree_node_is_object(value_node))
 		return NULL;
-	if (!json_tree_node_is_array(value_node))
-		return json_tree_node_as_str(value_node);
+	if (!json_tree_node_is_array(value_node)) {
+		/* A single string value must be tab-escaped the same way
+		   the array elements below are: the caller splits the
+		   result with t_strsplit_tabescaped(), so a literal tab
+		   inside the string would otherwise act as a value
+		   separator and falsely match client_id. */
+		return str_tabescape(json_tree_node_as_str(value_node));
+	}
 
 	const struct json_tree_node *entry_node;
 
@@ -519,6 +525,17 @@ static int
 oauth2_jwt_header_process(struct json_tree *tree, const char **alg_r,
 			  const char **kid_r, const char **error_r)
 {
+	/* The header must be a JSON object. Without this check a
+	   non-object header (e.g. an array) falls through to the field
+	   lookups below, which report the misleading "Cannot find 'alg'
+	   field" instead of the actual problem - and any future lookup
+	   that assumes an object root would abort the auth worker the
+	   same way json_tree_node_get_member() used to. */
+	if (!json_tree_is_object(tree)) {
+		*error_r = "JWT header is not a JSON object";
+		return -1;
+	}
+
 	const char *alg = get_field(tree, "alg", NULL);
 	const char *kid = get_field(tree, "kid", NULL);
 
@@ -552,6 +569,12 @@ oauth2_jwt_body_process(const struct oauth2_settings *set,
 			struct json_tree *tree,
 			const char *const *blobs, const char **error_r)
 {
+	/* See oauth2_jwt_header_process() above. */
+	if (!json_tree_is_object(tree)) {
+		*error_r = "JWT body is not a JSON object";
+		return -1;
+	}
+
 	const char *sub = get_field(tree, "sub", NULL);
 	int64_t t0 = time(NULL);
 	/* default IAT and NBF to now */
