@@ -675,6 +675,36 @@ static void test_mail_index_modseq_lookup_uncommitted_append(void)
 	test_end();
 }
 
+static void test_mail_index_modseq_enable_readonly(void)
+{
+	struct mail_index *index;
+
+	test_begin("mail index modseq enable on read-only index");
+	index = test_mail_index_init(TRUE);
+	test_mail_index_close(&index);
+	test_write_modseq_rec_size_index(5, 12, 11, 1, 16, TRUE);
+
+	index = mail_index_alloc(NULL, test_mail_index_get_dir(),
+				 "test.dovecot.index");
+	test_assert(mail_index_open(index, MAIL_INDEX_OPEN_FLAG_READONLY) == 1);
+	/* the failure is logged once, later calls don't try again */
+	test_expect_error_string("Index is read-only");
+	for (unsigned int i = 0; i < 3; i++) {
+		mail_index_modseq_enable(index);
+		test_assert_idx(!mail_index_have_modseq_tracking(index), i);
+	}
+	test_expect_no_more_errors();
+
+	/* reopening tries again */
+	mail_index_close(index);
+	test_assert(mail_index_open(index, MAIL_INDEX_OPEN_FLAG_READONLY) == 1);
+	test_expect_error_string("Index is read-only");
+	mail_index_modseq_enable(index);
+	test_expect_no_more_errors();
+	test_mail_index_deinit(&index);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -686,6 +716,7 @@ int main(void)
 		test_mail_index_modseq_intro_without_hdr_update,
 		test_mail_index_modseq_intro_view_sync,
 		test_mail_index_modseq_lookup_uncommitted_append,
+		test_mail_index_modseq_enable_readonly,
 		NULL
 	};
 	test_dir_init("mail-index-modseq");

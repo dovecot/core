@@ -61,7 +61,8 @@ void mail_index_modseq_enable(struct mail_index *index)
 	const struct mail_index_ext *ext;
 	uint32_t ext_map_idx;
 
-	if (mail_index_map_get_modseq_header(index->map) != NULL)
+	if (mail_index_map_get_modseq_header(index->map) != NULL ||
+	    index->modseq_enable_failed)
 		return;
 
 	/* modseqs not enabled to the index yet, add them. */
@@ -92,6 +93,12 @@ void mail_index_modseq_enable(struct mail_index *index)
 	/* commit also refreshes the index, which syncs the modseqs */
 	(void)mail_index_transaction_commit(&trans);
 	mail_index_view_close(&view);
+
+	if (mail_index_map_get_modseq_header(index->map) == NULL) {
+		/* didn't work for some reason, e.g. the index is
+		   read-only */
+		index->modseq_enable_failed = TRUE;
+	}
 }
 
 bool mail_index_have_modseq_tracking(struct mail_index *index)

@@ -622,6 +622,9 @@ static int mail_index_open_files(struct mail_index *index,
 {
 	int ret;
 
+	/* the new files may allow enabling modseqs */
+	index->modseq_enable_failed = FALSE;
+
 	ret = mail_transaction_log_open(index->log);
 	if (ret == 0) {
 		if ((flags & MAIL_INDEX_OPEN_FLAG_CREATE) == 0)

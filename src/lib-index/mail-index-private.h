@@ -330,6 +330,9 @@ struct mail_index {
 	bool fscked:1;
 	/* mail_index_open() has created new index files */
 	bool initial_created:1;
+	/* mail_index_modseq_enable() failed. Don't try again until the
+	   index is reopened. */
+	bool modseq_enable_failed:1;
 
 };
 
