@@ -271,6 +271,8 @@ void auth_request_init_sasl(struct auth_request *request,
 			    const struct sasl_server_mech *mech);
 
 struct auth *auth_request_get_auth(struct auth_request *request);
+/* Returns TRUE if the request uses the internal DOVECOT-TOKEN mechanism. */
+bool auth_request_is_dovecot_token(const struct auth_request *request);
 
 void auth_request_set_state(struct auth_request *request,
 			    enum auth_request_state state);

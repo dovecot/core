@@ -211,6 +211,13 @@ struct auth *auth_request_get_auth(struct auth_request *request)
 	return auth_find_protocol(request->fields.protocol);
 }
 
+bool auth_request_is_dovecot_token(const struct auth_request *request)
+{
+	return request->fields.mech_name != NULL &&
+	       strcmp(request->fields.mech_name,
+		      AUTH_SASL_MECH_NAME_DOVECOT_TOKEN) == 0;
+}
+
 void auth_request_success(struct auth_request *request,
 			  const void *data, size_t data_size)
 {

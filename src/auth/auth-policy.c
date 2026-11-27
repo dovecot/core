@@ -585,10 +585,19 @@ static void auth_policy_url(struct policy_lookup_ctx *context,
 	context->url.enc_query = p_strdup(context->pool, str_c(query));
 }
 
+static bool
+auth_policy_request_skipped(const struct auth_request *request)
+{
+	/* DOVECOT-TOKEN authenticates a session that already passed the
+	   policy when it logged in. It has no remote IP or password. */
+	return request->master != NULL ||
+	       auth_request_is_dovecot_token(request);
+}
+
 void auth_policy_check(struct auth_request *request, const char *password,
 	auth_policy_callback_t cb, void *context)
 {
-	if (request->master != NULL ||
+	if (auth_policy_request_skipped(request) ||
 	    http_url_is_empty(&request->set->policy_server_url)) {
 		cb(0, context);
 		return;
@@ -618,7 +627,7 @@ void auth_policy_check(struct auth_request *request, const char *password,
 
 void auth_policy_report(struct auth_request *request)
 {
-	if (request->master != NULL)
+	if (auth_policy_request_skipped(request))
 		return;
 
 	if (http_url_is_empty(&request->set->policy_server_url))
