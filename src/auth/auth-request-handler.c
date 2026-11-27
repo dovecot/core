@@ -700,7 +700,7 @@ int auth_request_handler_auth_begin(struct auth_request_handler *handler,
 	   Actual validity is re-checked after authentication, so that
 	   certificate fingeprints can be checked too.
 	*/
-	if (request->set->ssl_require_client_cert &&
+	if (auth_request_requires_client_cert(request) &&
 	    !request->fields.valid_client_cert &&
 	    (request->fields.ssl_client_cert_fp == NULL ||
 	     *request->fields.ssl_client_cert_fp == '\0') &&
@@ -712,7 +712,7 @@ int auth_request_handler_auth_begin(struct auth_request_handler *handler,
 		return 1;
 	}
 
-	 if (request->set->ssl_require_client_cert &&
+	 if (auth_request_requires_client_cert(request) &&
 	     request->set->ssl_username_from_cert &&
 	     !request->fields.cert_username) {
 		  auth_request_handler_auth_fail(handler, request,

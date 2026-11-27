@@ -218,6 +218,14 @@ bool auth_request_is_dovecot_token(const struct auth_request *request)
 		      AUTH_SASL_MECH_NAME_DOVECOT_TOKEN) == 0;
 }
 
+bool auth_request_requires_client_cert(const struct auth_request *request)
+{
+	/* DOVECOT-TOKEN is internal and has no client connection that could
+	   have presented a certificate. */
+	return request->set->ssl_require_client_cert &&
+	       !auth_request_is_dovecot_token(request);
+}
+
 void auth_request_success(struct auth_request *request,
 			  const void *data, size_t data_size)
 {
@@ -694,7 +702,7 @@ void auth_request_passdb_lookup_end(struct auth_request *request,
 	   checked the certificate, either it was valid due to CA checks
 	   or certificate fingerprint checks. */
 	if (result == PASSDB_RESULT_OK &&
-	    request->set->ssl_require_client_cert &&
+	    auth_request_requires_client_cert(request) &&
 	    !request->fields.valid_client_cert) {
 		const char *reply = "Client didn't present valid SSL certificate";
 		request->failed = TRUE;
