@@ -122,34 +122,16 @@ int sdbox_save_begin(struct mail_save_context *_ctx, struct istream *input)
 	return ctx->ctx.failed ? -1 : 0;
 }
 
-static int dbox_save_mail_write_metadata(struct dbox_save_context *ctx,
-					 struct dbox_file *file)
+/* Remember the paths of the attachments that the mail has until commit time,
+   so that they can be removed with the file if the save is aborted. */
+static void
+dbox_save_remember_attachments(struct dbox_save_context *ctx,
+			       struct sdbox_file *sfile)
 {
-	struct sdbox_file *sfile = (struct sdbox_file *)file;
 	const ARRAY_TYPE(mail_attachment_extref) *extrefs_arr;
 	const struct mail_attachment_extref *extrefs;
-	struct dbox_message_header dbox_msg_hdr;
-	uoff_t message_size;
-	guid_128_t guid_128;
 	unsigned int i, count;
 
-	i_assert(file->msg_header_size == sizeof(dbox_msg_hdr));
-
-	message_size = ctx->dbox_output->offset -
-		file->msg_header_size - file->file_header_size;
-
-	dbox_save_write_metadata(&ctx->ctx, ctx->dbox_output,
-				 message_size, NULL, guid_128);
-	dbox_msg_header_fill(&dbox_msg_hdr, message_size);
-	if (o_stream_pwrite(ctx->dbox_output, &dbox_msg_hdr,
-			    sizeof(dbox_msg_hdr),
-			    file->file_header_size) < 0) {
-		dbox_file_set_syscall_error(file, "pwrite()");
-		return -1;
-	}
-	sfile->written_to_disk = TRUE;
-
-	/* remember the attachment paths until commit time */
 	extrefs_arr = index_attachment_save_get_extrefs(&ctx->ctx);
 	if (extrefs_arr != NULL)
 		extrefs = array_get(extrefs_arr, &count);
@@ -168,6 +150,32 @@ static int dbox_save_mail_write_metadata(struct dbox_save_context *ctx,
 			array_push_back(&sfile->attachment_paths, &path);
 		}
 	}
+}
+
+static int dbox_save_mail_write_metadata(struct dbox_save_context *ctx,
+					 struct dbox_file *file)
+{
+	struct sdbox_file *sfile = (struct sdbox_file *)file;
+	struct dbox_message_header dbox_msg_hdr;
+	uoff_t message_size;
+	guid_128_t guid_128;
+
+	i_assert(file->msg_header_size == sizeof(dbox_msg_hdr));
+
+	message_size = ctx->dbox_output->offset -
+		file->msg_header_size - file->file_header_size;
+
+	dbox_save_write_metadata(&ctx->ctx, ctx->dbox_output,
+				 message_size, NULL, guid_128);
+	dbox_msg_header_fill(&dbox_msg_hdr, message_size);
+	if (o_stream_pwrite(ctx->dbox_output, &dbox_msg_hdr,
+			    sizeof(dbox_msg_hdr),
+			    file->file_header_size) < 0) {
+		dbox_file_set_syscall_error(file, "pwrite()");
+		return -1;
+	}
+	sfile->written_to_disk = TRUE;
+	dbox_save_remember_attachments(ctx, sfile);
 	return 0;
 }
 
