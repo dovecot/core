@@ -344,6 +344,27 @@ retry:
 	return 0;
 }
 
+/* Drop the cached GUID and UIDVALIDITY of a mailbox that no longer exists
+   with this name. They don't belong to the directory that may remain. */
+static void
+sync_clear_mailbox_cache(struct mailbox_list_index_sync_context *sync_ctx,
+			 uint32_t seq)
+{
+	struct mailbox_list_index_record rec;
+	const void *data;
+	bool expunged;
+
+	mail_index_lookup_ext(sync_ctx->view, seq, sync_ctx->ilist->ext_id,
+			      &data, &expunged);
+	if (data == NULL)
+		return;
+	memcpy(&rec, data, sizeof(rec));
+	rec.uid_validity = 0;
+	i_zero(&rec.guid);
+	mail_index_update_ext(sync_ctx->trans, seq, sync_ctx->ilist->ext_id,
+			      &rec, NULL);
+}
+
 static int
 mailbox_list_index_sync_list(struct mailbox_list_index_sync_context *sync_ctx)
 {
@@ -546,10 +567,7 @@ int mailbox_list_index_sync(struct mailbox_list *list, bool refresh)
 int mailbox_list_index_sync_delete(struct mailbox_list_index_sync_context *sync_ctx,
 				   const char *name, bool delete_selectable)
 {
-	struct mailbox_list_index_record rec;
 	struct mailbox_list_index_node *node;
-	const void *data;
-	bool expunged;
 	uint32_t seq;
 
 	node = mailbox_list_index_lookup(sync_ctx->list, name);
@@ -565,16 +583,7 @@ int mailbox_list_index_sync_delete(struct mailbox_list_index_sync_context *sync_
 		node->flags = MAILBOX_LIST_INDEX_FLAG_NOSELECT;
 		mail_index_update_flags(sync_ctx->trans, seq, MODIFY_REPLACE,
 					(enum mail_flags)node->flags);
-
-		mail_index_lookup_ext(sync_ctx->view, seq,
-				      sync_ctx->ilist->ext_id,
-				      &data, &expunged);
-		i_assert(data != NULL && !expunged);
-		memcpy(&rec, data, sizeof(rec));
-		rec.uid_validity = 0;
-		i_zero(&rec.guid);
-		mail_index_update_ext(sync_ctx->trans, seq,
-				      sync_ctx->ilist->ext_id, &rec, NULL);
+		sync_clear_mailbox_cache(sync_ctx, seq);
 	}
 	if (node->children != NULL) {
 		/* can't delete this directory before its children,
