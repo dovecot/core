@@ -327,6 +327,11 @@ bool mailbox_list_index_status(struct mailbox_list *list,
 			       uint8_t *mailbox_guid,
 			       struct mailbox_index_vsize *vsize_r,
 			       const char **reason_r);
+/* Zero the cached status records of the mailbox at seq. */
+void mailbox_list_index_status_clear(struct mailbox_list *list,
+				     struct mail_index_view *view,
+				     struct mail_index_transaction *trans,
+				     uint32_t seq);
 void mailbox_list_index_status_set_info_flags(struct mailbox *box, uint32_t uid,
 					      enum mailbox_info_flags *flags);
 void mailbox_list_index_update_mailbox_index(struct mailbox *box,

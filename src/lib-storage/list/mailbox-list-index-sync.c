@@ -344,8 +344,8 @@ retry:
 	return 0;
 }
 
-/* Drop the cached GUID and UIDVALIDITY of a mailbox that no longer exists
-   with this name. They don't belong to the directory that may remain. */
+/* Drop the cached GUID, UIDVALIDITY and status of a mailbox that no longer
+   exists with this name. They don't belong to the directory that may remain. */
 static void
 sync_clear_mailbox_cache(struct mailbox_list_index_sync_context *sync_ctx,
 			 uint32_t seq)
@@ -359,8 +359,12 @@ sync_clear_mailbox_cache(struct mailbox_list_index_sync_context *sync_ctx,
 	if (data == NULL)
 		return;
 	memcpy(&rec, data, sizeof(rec));
+	/* Status is written only together with a nonzero UIDVALIDITY or
+	   GUID, so an empty record has no status to clear. */
 	if (guid_128_is_empty(rec.guid) && rec.uid_validity == 0)
 		return;
+	mailbox_list_index_status_clear(sync_ctx->list, sync_ctx->view,
+					sync_ctx->trans, seq);
 	rec.uid_validity = 0;
 	i_zero(&rec.guid);
 	mail_index_update_ext(sync_ctx->trans, seq, sync_ctx->ilist->ext_id,

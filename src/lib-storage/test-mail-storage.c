@@ -2,6 +2,7 @@
 
 #include "lib.h"
 #include "ioloop.h"
+#include "istream.h"
 #include "write-full.h"
 #include "mail-namespace.h"
 #include "mailbox-list-iter.h"
@@ -1076,6 +1077,144 @@ static void test_mailbox_list_index_repair_stale_guid(void)
 	test_end();
 }
 
+static void test_mailbox_save_mail(struct mail_namespace *ns,
+				   const char *vname)
+{
+	static const char mail[] = "Subject: test\n\nbody\n";
+	struct mailbox *box = mailbox_alloc(ns->list, vname, 0);
+	struct mailbox_transaction_context *trans;
+	struct mail_save_context *save_ctx;
+	struct istream *input;
+
+	test_assert(mailbox_open(box) == 0);
+	input = i_stream_create_from_data(mail, sizeof(mail) - 1);
+	trans = mailbox_transaction_begin(box,
+		MAILBOX_TRANSACTION_FLAG_EXTERNAL, __func__);
+	save_ctx = mailbox_save_alloc(trans);
+	test_assert(mailbox_save_begin(&save_ctx, input) == 0);
+	do {
+		test_assert(mailbox_save_continue(save_ctx) == 0);
+	} while (i_stream_read(input) > 0);
+	test_assert(mailbox_save_finish(&save_ctx) == 0);
+	test_assert(mailbox_transaction_commit(&trans) == 0);
+	i_stream_unref(&input);
+	mailbox_free(&box);
+}
+
+static void test_mailbox_assert_messages(struct mail_namespace *ns,
+					 const char *vname,
+					 unsigned int messages)
+{
+	struct mailbox *box = mailbox_alloc(ns->list, vname, 0);
+	struct mailbox_status status;
+
+	test_assert(mailbox_get_status(box, STATUS_MESSAGES, &status) == 0);
+	test_assert_ucmp(status.messages, ==, messages);
+	mailbox_free(&box);
+}
+
+static void test_mailbox_get_first_save_date(struct mail_namespace *ns,
+					     const char *vname)
+{
+	struct mailbox *box = mailbox_alloc(ns->list, vname, 0);
+	struct mailbox_metadata metadata;
+
+	test_assert(mailbox_get_metadata(box, MAILBOX_METADATA_FIRST_SAVE_DATE,
+					 &metadata) == 0);
+	mailbox_free(&box);
+}
+
+/* Each status item is looked up separately, so that any one record left
+   behind would be returned. */
+static void test_mailbox_assert_no_status(struct mail_namespace *ns,
+					  const char *vname)
+{
+	static const enum mailbox_status_items items[] = {
+		STATUS_MESSAGES, STATUS_HIGHESTMODSEQ, STATUS_DELETED,
+	};
+	struct mailbox *box;
+	struct mailbox_status status;
+	struct mailbox_metadata metadata;
+
+	for (unsigned int i = 0; i < N_ELEMENTS(items); i++) {
+		box = mailbox_alloc(ns->list, vname, 0);
+		test_assert_idx(mailbox_get_status(box, items[i],
+						   &status) < 0, i);
+		test_assert_idx(mailbox_get_last_mail_error(box) ==
+				MAIL_ERROR_NOTFOUND, i);
+		mailbox_free(&box);
+	}
+
+	box = mailbox_alloc(ns->list, vname, 0);
+	test_assert(mailbox_get_metadata(box, MAILBOX_METADATA_FIRST_SAVE_DATE,
+					 &metadata) < 0);
+	test_assert(mailbox_get_last_mail_error(box) == MAIL_ERROR_NOTFOUND);
+	mailbox_free(&box);
+}
+
+/* Clearing the status must not add the extensions that aren't in the
+   list index yet. */
+static void test_mailbox_list_index_assert_no_vsize(struct mailbox_list *list)
+{
+	struct mailbox_list_index *ilist = INDEX_LIST_CONTEXT_REQUIRE(list);
+	struct mail_index_view *view;
+	const void *data;
+	bool expunged;
+	uint32_t seq, count;
+
+	view = mail_index_view_open(ilist->index);
+	count = mail_index_view_get_messages_count(view);
+	test_assert(count > 0);
+	for (seq = 1; seq <= count; seq++) {
+		mail_index_lookup_ext(view, seq, ilist->vsize_ext_id,
+				      &data, &expunged);
+		test_assert_idx(data == NULL, seq);
+	}
+	mail_index_view_close(&view);
+}
+
+static void test_mailbox_rename_create_child_status(void)
+{
+	struct test_mail_storage_ctx *ctx = test_mail_storage_init();
+	const char *const input[] = {
+		"mailbox_list_index=yes",
+		"mailbox_list_index_very_dirty_syncs=yes",
+		NULL
+	};
+	const struct test_mail_storage_settings set = {
+		.driver = "sdbox",
+		.hierarchy_sep = "/",
+		.extra_input = input,
+	};
+	const struct test_mail_storage_settings reopen_set = {
+		.driver = "sdbox",
+		.hierarchy_sep = "/",
+		.extra_input = input,
+		.keep_home = TRUE,
+	};
+	struct mail_namespace *ns;
+
+	test_begin("mailbox CREATE of a child after RENAME drops status");
+	test_mail_storage_init_user(ctx, &set);
+	ns = mail_namespace_find_inbox(ctx->user->namespaces);
+	test_mailbox_create_name(ns, "a");
+	test_mailbox_save_mail(ns, "a");
+	test_mailbox_assert_messages(ns, "a", 1);
+	/* start caching the first save date */
+	test_mailbox_get_first_save_date(ns, "a");
+	test_mailbox_rename_name(ns, "a", "b");
+	test_mailbox_create_name(ns, "a/c");
+
+	ns = test_mailbox_list_reopen_sync(ctx, &reopen_set);
+	test_mailbox_assert_no_status(ns, "a");
+	test_mailbox_assert_messages(ns, "b", 1);
+	test_mailbox_list_index_assert_no_vsize(ns->list);
+
+	test_mail_storage_deinit_user(ctx);
+	test_mail_storage_deinit(&ctx);
+	test_end();
+}
+
 static void test_mail_parse_human_timestamp(void)
 {
 	int ret;
@@ -1162,6 +1301,7 @@ int main(int argc, char **argv)
 		test_mailbox_rename_ns_refill_guid,
 		test_mailbox_rename_create_child_guid,
 		test_mailbox_list_index_repair_stale_guid,
+		test_mailbox_rename_create_child_status,
 		test_mail_parse_human_timestamp,
 		test_mail_parse_human_timestamp_time_interval,
 		test_mail_parse_human_timestamp_fail,

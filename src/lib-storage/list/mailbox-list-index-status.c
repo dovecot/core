@@ -875,6 +875,40 @@ void mailbox_list_index_status_set_info_flags(struct mailbox *box, uint32_t uid,
 		*flags |= MAILBOX_UNMARKED;
 }
 
+void mailbox_list_index_status_clear(struct mailbox_list *list,
+				     struct mail_index_view *view,
+				     struct mail_index_transaction *trans,
+				     uint32_t seq)
+{
+	struct mailbox_list_index *ilist = INDEX_LIST_CONTEXT_REQUIRE(list);
+	union {
+		struct mailbox_list_index_msgs_record msgs;
+		uint64_t hmodseq;
+		uint32_t deleted;
+		struct mailbox_index_vsize vsize;
+		struct mailbox_index_first_saved first_saved;
+	} zero;
+	const uint32_t ext_ids[] = {
+		ilist->msgs_ext_id,
+		ilist->hmodseq_ext_id,
+		ilist->deleted_count_id,
+		ilist->vsize_ext_id,
+		ilist->first_saved_ext_id,
+	};
+	const void *data;
+	bool expunged;
+
+	i_zero(&zero);
+	for (unsigned int i = 0; i < N_ELEMENTS(ext_ids); i++) {
+		/* don't add an extension that isn't in the index yet */
+		mail_index_lookup_ext(view, seq, ext_ids[i], &data, &expunged);
+		if (data != NULL) {
+			mail_index_update_ext(trans, seq, ext_ids[i],
+					      &zero, NULL);
+		}
+	}
+}
+
 void mailbox_list_index_status_init_mailbox(struct mailbox_vfuncs *v)
 {
 	v->exists = index_list_exists;
