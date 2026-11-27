@@ -132,6 +132,8 @@ dbox_save_remember_attachments(struct dbox_save_context *ctx,
 	const struct mail_attachment_extref *extrefs;
 	unsigned int i, count;
 
+	if (array_is_created(&sfile->attachment_paths))
+		return;
 	extrefs_arr = index_attachment_save_get_extrefs(&ctx->ctx);
 	if (extrefs_arr != NULL)
 		extrefs = array_get(extrefs_arr, &count);
@@ -207,6 +209,11 @@ static int dbox_save_finish_write(struct mail_save_context *_ctx)
 		index_storage_save_abort_last(&ctx->ctx.ctx, ctx->ctx.seq);
 		dbox_file_append_rollback(&ctx->append_ctx);
 		dbox_file_unlink(*files);
+		/* the attachments that were saved for the mail go with it */
+		dbox_save_remember_attachments(&ctx->ctx,
+			container_of(*files, struct sdbox_file, file));
+		(void)sdbox_file_unlink_aborted_save_attachments(
+			container_of(*files, struct sdbox_file, file));
 		dbox_file_unref(files);
 		array_pop_back(&ctx->files);
 	} else {

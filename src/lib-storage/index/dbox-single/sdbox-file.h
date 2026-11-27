@@ -39,5 +39,10 @@ int sdbox_file_move(struct dbox_file *file, bool alt_path);
 int sdbox_file_unlink_with_attachments(struct sdbox_file *sfile);
 /* Unlink file and its attachments when rolling back a saved message. */
 int sdbox_file_unlink_aborted_save(struct sdbox_file *file);
+/* Unlink only the attachments that the file remembers, for a save whose file
+   is already gone. A failure is logged, not set as the mailbox's error: this is
+   done when a save is aborted, and the error that aborted it is the one to
+   return. */
+int sdbox_file_unlink_aborted_save_attachments(struct sdbox_file *file);
 
 #endif
