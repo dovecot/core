@@ -948,6 +948,7 @@ static void imapc_untagged_status(const struct imapc_untagged_reply *reply,
 	const struct imap_arg *list;
 	const char *remote_name, *key, *value;
 	uint32_t num;
+	uint64_t modseq;
 	unsigned int i;
 
 	if (!imap_arg_get_astring(&reply->args[0], &remote_name) ||
@@ -963,10 +964,20 @@ static void imapc_untagged_status(const struct imapc_untagged_reply *reply,
 
 	status = storage->cur_status;
 	for (i = 0; list[i].type != IMAP_ARG_EOL; i += 2) {
+		if (list[i+1].type == IMAP_ARG_EOL)
+			break;
 		if (!imap_arg_get_atom(&list[i], &key) ||
-		    !imap_arg_get_atom(&list[i+1], &value) ||
-		    str_to_uint32(value, &num) < 0)
-			return;
+		    !imap_arg_get_atom(&list[i+1], &value))
+			continue;
+
+		if (strcasecmp(key, "HIGHESTMODSEQ") == 0) {
+			if (imapc_mailbox_has_modseqs(storage->cur_status_box) &&
+			    str_to_uint64(value, &modseq) == 0)
+				status->highest_modseq = modseq;
+			continue;
+		}
+		if (str_to_uint32(value, &num) < 0)
+			continue;
 
 		if (strcasecmp(key, "MESSAGES") == 0)
 			status->messages = num;
@@ -983,9 +994,6 @@ static void imapc_untagged_status(const struct imapc_untagged_reply *reply,
 			status->unseen = num;
 		else if (strcasecmp(key, "DELETED") == 0)
 			status->deleted = num;
-		else if (strcasecmp(key, "HIGHESTMODSEQ") == 0 &&
-			 imapc_mailbox_has_modseqs(storage->cur_status_box))
-			status->highest_modseq = num;
 	}
 }
 
