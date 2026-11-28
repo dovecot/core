@@ -65,14 +65,6 @@ void mail_index_modseq_enable(struct mail_index *index)
 		/* commit also refreshes the index, which syncs the modseqs */
 		(void)mail_index_transaction_commit(&trans);
 		mail_index_view_close(&view);
-
-		/* get the modseq extension to index map */
-		if (!mail_index_map_get_ext_idx(index->map,
-						index->modseq_ext_id,
-						&ext_map_idx)) {
-			/* didn't work for some reason */
-			return;
-		}
 	}
 }
 
