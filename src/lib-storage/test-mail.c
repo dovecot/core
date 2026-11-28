@@ -6,6 +6,7 @@
 #include "istream.h"
 #include "write-full.h"
 #include "str.h"
+#include "sha1.h"
 #include "master-service.h"
 #include "message-size.h"
 #include "message-binary-part.h"
@@ -1403,6 +1404,45 @@ static void test_mail_get_last_internal_error(void)
 	test_mail_storage_deinit(&ctx);
 }
 
+static void test_mailbox_name_generate_guid_128(void)
+{
+	static const char *const zeros = "00000000000000000000000000000000";
+	static const char *const hex = "80ff7fa0c1d2e3f405162738495a6b7c";
+	static const char *const names[] = {
+		"INBOX", "00000000000000000000000000000001", "0", "",
+		"80FF7FA0C1D2E3F405162738495A6B7C",
+	};
+	unsigned char sha1_sum[SHA1_RESULTLEN];
+	guid_128_t guid, expected;
+
+	test_begin("mailbox_name_generate_guid_128");
+	/* a name of 32 zeros isn't an empty GUID, but the hash of the name,
+	   which is the last 128 bits of its SHA1 */
+	sha1_get_digest(zeros, strlen(zeros), sha1_sum);
+	memcpy(expected, sha1_sum + SHA1_RESULTLEN - GUID_128_SIZE,
+	       GUID_128_SIZE);
+	mailbox_name_generate_guid_128(zeros, guid);
+	test_assert(!guid_128_is_empty(guid));
+	test_assert(guid_128_equals(guid, expected));
+
+	/* the names that have a GUID from mail_generate_guid_128_hash() still
+	   have it: a name of 32 hex digits is the GUID itself, which is what
+	   an existing mailbox's GUID is made from */
+	test_assert(guid_128_from_string(hex, expected) == 0);
+	mailbox_name_generate_guid_128(hex, guid);
+	test_assert(guid_128_equals(guid, expected));
+	for (unsigned int i = 0; i < N_ELEMENTS(names); i++) {
+		mail_generate_guid_128_hash(names[i], expected);
+		mailbox_name_generate_guid_128(names[i], guid);
+		test_assert_idx(guid_128_equals(guid, expected), i);
+		test_assert_idx(!guid_128_is_empty(guid), i);
+	}
+	/* mail_generate_guid_128_hash() itself gives an empty GUID for zeros */
+	mail_generate_guid_128_hash(zeros, guid);
+	test_assert(guid_128_is_empty(guid));
+	test_end();
+}
+
 int main(int argc, char **argv)
 {
 	void (*const tests[])(void) = {
@@ -1427,6 +1467,7 @@ int main(int argc, char **argv)
 		test_mail_set_critical,
 		test_mail_set_critical_different_mailboxes,
 		test_mail_get_last_internal_error,
+		test_mailbox_name_generate_guid_128,
 		NULL
 	};
 	int ret;

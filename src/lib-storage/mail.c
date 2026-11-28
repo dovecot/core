@@ -586,6 +586,20 @@ void mail_generate_guid_128_hash(const char *guid, guid_128_t guid_128_r)
 	}
 }
 
+void mailbox_name_generate_guid_128(const char *name, guid_128_t guid_128_r)
+{
+	unsigned char sha1_sum[SHA1_RESULTLEN];
+
+	mail_generate_guid_128_hash(name, guid_128_r);
+	if (!guid_128_is_empty(guid_128_r))
+		return;
+	/* the name is 32 zeros, which mail_generate_guid_128_hash() takes as
+	   the GUID itself */
+	sha1_get_digest(name, strlen(name), sha1_sum);
+	memcpy(guid_128_r, sha1_sum + SHA1_RESULTLEN - GUID_128_SIZE,
+	       GUID_128_SIZE);
+}
+
 static bool
 mail_message_has_attachment(struct message_part *part,
 			    const struct message_part_attachment_settings *set)

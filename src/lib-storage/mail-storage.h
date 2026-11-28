@@ -1077,8 +1077,13 @@ void mail_set_cache_corrupted(struct mail *mail,
 
 /* Return 128 bit GUID using input string. If guid is already 128 bit hex
    encoded, it's returned as-is. Otherwise SHA1 sum is taken and its last
-   128 bits are returned. */
+   128 bits are returned. All zeros in hex give an empty GUID, which callers
+   take as the mail having no GUID. */
 void mail_generate_guid_128_hash(const char *guid, guid_128_t guid_128_r);
+/* Like mail_generate_guid_128_hash(), but for the name of a mailbox of a
+   storage that has no GUIDs of its own: a name of 32 zeros gets the SHA1 hash
+   too, so the GUID is never empty. */
+void mailbox_name_generate_guid_128(const char *name, guid_128_t guid_128_r);
 
 /* Parse a human-writable string into a timestamp. utc_r controls whether
    the returned timestamp should be treated as an exact UTC time (TRUE), or

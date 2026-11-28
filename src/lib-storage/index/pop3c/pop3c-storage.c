@@ -261,7 +261,7 @@ static int pop3c_mailbox_get_metadata(struct mailbox *box,
 	if ((items & MAILBOX_METADATA_GUID) != 0) {
 		/* a bit ugly way to do this, but better than nothing for now.
 		   FIXME: if indexes are enabled, keep this there. */
-		mail_generate_guid_128_hash(box->name, metadata_r->guid);
+		mailbox_name_generate_guid_128(box->name, metadata_r->guid);
 		items &= ENUM_NEGATE(MAILBOX_METADATA_GUID);
 	}
 	if (items != 0) {
