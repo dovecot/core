@@ -5,6 +5,7 @@
 #include "write-full.h"
 #include "test-common.h"
 #include "test-mail-index.h"
+#include "mail-index-alloc-cache.h"
 #include "mail-transaction-log-private.h"
 
 static void test_mail_index_rotate(void)
@@ -1794,6 +1795,38 @@ static void test_mail_index_indexid_changed_without_log(void)
 	test_end();
 }
 
+/* An index that was moved to memory has no directory, and its record in the
+   cache must not be taken for the index of the directory that it was in. */
+static void test_mail_index_alloc_cache_in_memory(void)
+{
+	struct ioloop *ioloop;
+	struct mail_index *index, *index2;
+	const char *dir = test_mail_index_get_dir(), *error;
+
+	test_begin("mail index alloc cache with an index in memory");
+	(void)unlink_directory(dir, UNLINK_DIRECTORY_FLAG_RMDIR, &error);
+	test_assert(mkdir(dir, 0700) == 0);
+	/* the cache has a timeout */
+	ioloop = io_loop_create();
+
+	index = mail_index_alloc_cache_get(NULL, NULL, dir,
+					   "test.dovecot.index");
+	test_assert(mail_index_open_or_create(index,
+		MAIL_INDEX_OPEN_FLAG_CREATE) >= 0);
+	test_assert(mail_index_move_to_memory(index) == 0);
+
+	index2 = mail_index_alloc_cache_get(NULL, NULL, dir,
+					    "test.dovecot.index");
+	test_assert(index2 != index);
+	mail_index_alloc_cache_unref(&index2);
+	mail_index_close(index);
+	mail_index_alloc_cache_unref(&index);
+	mail_index_alloc_cache_destroy_unrefed();
+	io_loop_destroy(&ioloop);
+	test_mail_index_delete();
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -1825,6 +1858,7 @@ int main(void)
 		test_mail_index_keywords_out_of_order,
 		test_mail_index_keywords_hdr_too_small,
 		test_mail_index_keywords_no_nul_end,
+		test_mail_index_alloc_cache_in_memory,
 		NULL
 	};
 	test_dir_init("mail-index");
