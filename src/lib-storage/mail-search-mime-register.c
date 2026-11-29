@@ -444,7 +444,7 @@ mail_search_mime_parent(struct mail_search_mime_build_context *ctx)
 		return NULL;
 	if (subargs == smarg)
 		smarg->value.subargs = NULL;
-	else if (subargs->type == SEARCH_MIME_SUB)
+	else if (subargs->type == SEARCH_MIME_SUB && !subargs->match_not)
 		smarg->value.subargs = subargs->value.subargs;
 	else
 		smarg->value.subargs = subargs;
@@ -461,7 +461,7 @@ mail_search_mime_child(struct mail_search_mime_build_context *ctx)
 		return NULL;
 	if (subargs == smarg)
 		smarg->value.subargs = NULL;
-	else if (subargs->type == SEARCH_MIME_SUB)
+	else if (subargs->type == SEARCH_MIME_SUB && !subargs->match_not)
 		smarg->value.subargs = subargs->value.subargs;
 	else
 		smarg->value.subargs = subargs;

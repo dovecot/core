@@ -107,6 +107,18 @@ static const struct {
 	{ "MIMEPART ( ID <frop> CHILD ( DESCRIPTION frop ID friep ) )",
 	  "MIMEPART (ID <frop> CHILD (DESCRIPTION frop ID friep))" },
 	{ "MIMEPART CHILD EXISTS MIMEPART PARENT EXISTS", NULL },
+	{ "MIMEPART CHILD NOT ( ID <frop> ID <friep> )",
+	  "MIMEPART CHILD (NOT (ID <frop> ID <friep>))" },
+	{ "MIMEPART PARENT NOT ( ID <frop> ID <friep> )",
+	  "MIMEPART PARENT (NOT (ID <frop> ID <friep>))" },
+	{ "MIMEPART CHILD ( NOT ( ID <frop> ID <friep> ) )",
+	  "MIMEPART CHILD (NOT (ID <frop> ID <friep>))" },
+	{ "MIMEPART NOT ( ID <frop> ID <friep> )",
+	  "MIMEPART NOT (ID <frop> ID <friep>)" },
+	{ "MIMEPART CHILD NOT NOT ( ID <frop> ID <friep> )",
+	  "MIMEPART CHILD (ID <frop> ID <friep>)" },
+	{ "MIMEPART CHILD NOT OR ID <frop> ID <friep>",
+	  "MIMEPART CHILD (NOT OR ID <frop> ID <friep>)" },
 };
 
 static struct mail_search_arg test_failures[] = {
