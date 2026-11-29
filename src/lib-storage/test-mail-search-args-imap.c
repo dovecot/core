@@ -257,6 +257,9 @@ static const struct {
 	  "MIMEPART (ID <frop> CHILD (DESCRIPTION frop ID friep))" },
 	{ "MIMEPART CHILD CHILD ENCODING base64",
 	  "MIMEPART CHILD (CHILD (ENCODING base64))" },
+	{ "MIMEPART PARAM charset utf-8", "MIMEPART PARAM CHARSET utf-8" },
+	{ "MIMEPART DISPOSITION PARAM filename frop.txt",
+	  "MIMEPART DISPOSITION PARAM FILENAME frop.txt" },
 };
 
 static void test_mail_search_args_dup_mimepart(void)

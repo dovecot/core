@@ -38,11 +38,12 @@ mail_search_mime_arg_dup_one(pool_t pool,
 		new_arg->value.size = arg->value.size;
 		break;
 	case SEARCH_MIME_HEADER:
+	case SEARCH_MIME_DISPOSITION_PARAM:
+	case SEARCH_MIME_PARAM:
 		new_arg->field_name = p_strdup(pool, arg->field_name);
 		/* fall through */
 	case SEARCH_MIME_DESCRIPTION:
 	case SEARCH_MIME_DISPOSITION_TYPE:
-	case SEARCH_MIME_DISPOSITION_PARAM:
 	case SEARCH_MIME_ENCODING:
 	case SEARCH_MIME_ID:
 	case SEARCH_MIME_LANGUAGE:
@@ -50,7 +51,6 @@ mail_search_mime_arg_dup_one(pool_t pool,
 	case SEARCH_MIME_MD5:
 	case SEARCH_MIME_TYPE:
 	case SEARCH_MIME_SUBTYPE:
-	case SEARCH_MIME_PARAM:
 	case SEARCH_MIME_BODY:
 	case SEARCH_MIME_TEXT:
 	case SEARCH_MIME_CC:
