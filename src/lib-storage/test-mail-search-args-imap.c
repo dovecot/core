@@ -244,6 +244,31 @@ static void test_mail_search_args_imap(void)
 	test_end();
 }
 
+static void test_mail_search_args_dup(void)
+{
+	struct mail_search_args *args, *dup_args;
+	string_t *str = t_str_new(256);
+	const char *output, *error;
+	unsigned int i;
+
+	ioloop_time = CURRENT_UNIX_TIME; /* YOUNGER/OLDER tests need this */
+
+	test_begin("mail search args dup");
+	for (i = 0; i < N_ELEMENTS(tests); i++) {
+		args = test_build_search_args(tests[i].input);
+		dup_args = mail_search_args_dup(args);
+		output = tests[i].output != NULL ?
+			tests[i].output : tests[i].input;
+		str_truncate(str, 0);
+		test_assert_idx(mail_search_args_to_imap(str, dup_args->args,
+							 FALSE, &error), i);
+		test_assert_idx(strcmp(str_c(str), output) == 0, i);
+		mail_search_args_unref(&dup_args);
+		mail_search_args_unref(&args);
+	}
+	test_end();
+}
+
 static const struct {
 	const char *input, *output;
 } dup_tests[] = {
@@ -290,6 +315,7 @@ int main(void)
 {
 	static void (*const test_functions[])(void) = {
 		test_mail_search_args_imap,
+		test_mail_search_args_dup,
 		test_mail_search_args_dup_mimepart,
 		test_mail_search_args_imap_nesting_limit,
 		NULL

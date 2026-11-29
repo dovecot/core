@@ -372,6 +372,8 @@ mail_search_arg_dup_one(pool_t pool, const struct mail_search_arg *arg)
 		new_arg->value.str = p_strdup(pool, arg->value.str);
 		break;
 	case SEARCH_MODSEQ:
+		new_arg->value.str = p_strdup(pool, arg->value.str);
+		new_arg->value.flags = arg->value.flags;
 		new_arg->value.modseq =
 			p_new(pool, struct mail_search_modseq, 1);
 		*new_arg->value.modseq = *arg->value.modseq;
