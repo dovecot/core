@@ -606,13 +606,13 @@ mail_search_args_simplify_extract_common(struct mail_search_args *all_args,
 	return TRUE;
 }
 
-static void mail_search_arg_simplify_not_sub(struct mail_search_arg *arg)
+static bool mail_search_arg_simplify_not_sub(struct mail_search_arg *arg)
 {
 	struct mail_search_arg *sub;
 
 	if (!arg->match_not ||
 	    (arg->type != SEARCH_SUB && arg->type != SEARCH_OR))
-		return;
+		return FALSE;
 
 	/* neg(p and q and ..) == neg(p) or neg(q) or ..
 	   neg(p or q or ..) == neg(p) and neg(q) and .. */
@@ -620,6 +620,7 @@ static void mail_search_arg_simplify_not_sub(struct mail_search_arg *arg)
 	arg->match_not = FALSE;
 	for (sub = arg->value.subargs; sub != NULL; sub = sub->next)
 		sub->match_not = !sub->match_not;
+	return TRUE;
 }
 
 static void
@@ -659,7 +660,8 @@ mail_search_args_simplify_sub(struct mail_search_args *all_args, pool_t pool,
 	while (*argsp != NULL) {
 		struct mail_search_arg *args = *argsp;
 
-		mail_search_arg_simplify_not_sub(args);
+		if (mail_search_arg_simplify_not_sub(args))
+			ctx.removals = TRUE;
 
 		if ((args->type == SEARCH_SUB && parent_and) ||
 		    (args->type == SEARCH_OR && !parent_and) ||
@@ -692,8 +694,10 @@ mail_search_args_simplify_sub(struct mail_search_args *all_args, pool_t pool,
 				   subargs. Otherwise NOT (p AND q) would be
 				   treated as (p AND q). */
 				for (sub = args->value.subargs; sub != NULL;
-				     sub = sub->next)
-					mail_search_arg_simplify_not_sub(sub);
+				     sub = sub->next) {
+					if (mail_search_arg_simplify_not_sub(sub))
+						ctx.removals = TRUE;
+				}
 				if (mail_search_args_simplify_drop_redundant_args(all_args, &args->value.subargs, and_arg))
 					ctx.removals = TRUE;
 				if (mail_search_args_simplify_extract_common(all_args, &args->value.subargs, pool, and_arg))
