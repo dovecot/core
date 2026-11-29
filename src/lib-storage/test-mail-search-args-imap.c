@@ -232,10 +232,50 @@ static void test_mail_search_args_imap(void)
 	test_end();
 }
 
+static const struct {
+	const char *input, *output;
+} dup_tests[] = {
+	{ "MIMEPART CHILD EXISTS", "MIMEPART CHILD EXISTS" },
+	{ "MIMEPART PARENT EXISTS", "MIMEPART PARENT EXISTS" },
+	{ "MIMEPART CHILD ID <frop>", "MIMEPART CHILD (ID <frop>)" },
+	{ "MIMEPART PARENT ID <frop>", "MIMEPART PARENT (ID <frop>)" },
+	{ "MIMEPART ( ID <frop> PARENT ID <friep> )",
+	  "MIMEPART (ID <frop> PARENT (ID <friep>))" },
+	{ "MIMEPART ( ID <frop> CHILD ( DESCRIPTION frop ID friep ) )",
+	  "MIMEPART (ID <frop> CHILD (DESCRIPTION frop ID friep))" },
+	{ "MIMEPART CHILD CHILD ENCODING base64",
+	  "MIMEPART CHILD (CHILD (ENCODING base64))" },
+};
+
+static void test_mail_search_args_dup_mimepart(void)
+{
+	struct mail_search_args *args, *dup_args;
+	string_t *str = t_str_new(256);
+	const char *error;
+	unsigned int i;
+
+	test_begin("mail search args dup mimepart");
+	for (i = 0; i < N_ELEMENTS(dup_tests); i++) {
+		args = test_build_search_args(dup_tests[i].input);
+		dup_args = mail_search_args_dup(args);
+		test_assert_idx(mail_search_arg_equals(args->args,
+						       dup_args->args), i);
+
+		str_truncate(str, 0);
+		test_assert_idx(mail_search_args_to_imap(str, dup_args->args,
+							 FALSE, &error), i);
+		test_assert_idx(strcmp(str_c(str), dup_tests[i].output) == 0, i);
+		mail_search_args_unref(&dup_args);
+		mail_search_args_unref(&args);
+	}
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
 		test_mail_search_args_imap,
+		test_mail_search_args_dup_mimepart,
 		test_mail_search_args_imap_nesting_limit,
 		NULL
 	};

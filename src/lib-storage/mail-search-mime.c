@@ -75,7 +75,7 @@ mail_search_mime_arg_dup_one(pool_t pool,
 		break;
 	case SEARCH_MIME_PARENT:
 	case SEARCH_MIME_CHILD:
-		if (new_arg->value.subargs != NULL) {
+		if (arg->value.subargs != NULL) {
 			new_arg->value.subargs =
 				mail_search_mime_arg_dup(pool, arg->value.subargs);
 		}
