@@ -133,10 +133,11 @@ mail_search_args_merge_keywords(struct mail_search_simplify_ctx *ctx,
 	return mail_search_args_merge_mask(ctx, args, &mask);
 }
 
-static void mail_search_args_simplify_set(struct mail_search_arg *args)
+static bool mail_search_args_simplify_set(struct mail_search_arg *args)
 {
 	const struct seq_range *seqset;
 	unsigned int count;
+	bool changed = FALSE;
 
 	if (args->match_not) {
 		/* invert the set to drop the NOT. Note that UINT32_MAX
@@ -144,20 +145,24 @@ static void mail_search_args_simplify_set(struct mail_search_arg *args)
 		   point. lib-imap/imap-seqset.c has similar code that
 		   disallows using UINT32_MAX as a real UID. */
 		if (seq_range_exists(&args->value.seqset, UINT32_MAX))
-			return;
+			return FALSE;
 		args->match_not = FALSE;
 		seq_range_array_invert(&args->value.seqset, 1, (uint32_t)-2);
+		changed = TRUE;
 	}
 	seqset = array_get(&args->value.seqset, &count);
 	if (count == 1 && seqset->seq1 == 1 && seqset->seq2 >= (uint32_t)-2) {
 		/* 1:* is the same as ALL. */
 		args->type = SEARCH_ALL;
+		changed = TRUE;
 	} else if (count == 0) {
 		/* empty set is the same as NOT ALL. this is mainly coming
 		   from mail_search_args_merge_set() intersection. */
 		args->type = SEARCH_ALL;
 		args->match_not = TRUE;
+		changed = TRUE;
 	}
+	return changed;
 }
 
 static bool mail_search_args_merge_set(struct mail_search_simplify_ctx *ctx,
@@ -699,8 +704,12 @@ mail_search_args_simplify_sub(struct mail_search_args *all_args, pool_t pool,
 				ctx.removals = TRUE;
 		}
 		if (args->type == SEARCH_SEQSET ||
-		    args->type == SEARCH_UIDSET)
-			mail_search_args_simplify_set(args);
+		    args->type == SEARCH_UIDSET) {
+			/* The set may now equal args that it didn't when the
+			   parent was checked, so the parent needs a rerun. */
+			if (mail_search_args_simplify_set(args))
+				ctx.removals = TRUE;
+		}
 
 		/* try to merge arguments */
 		merged = FALSE;

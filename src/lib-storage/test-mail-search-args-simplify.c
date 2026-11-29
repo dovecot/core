@@ -290,6 +290,13 @@ static const struct {
 	{ "INTHREAD REFS ( OR BODY a BODY b TEXT w )", "INTHREAD REFS (OR BODY a BODY b TEXT w)" },
 	{ "INTHREAD REFS ( TEXT w OR BODY a BODY b TEXT x )", "INTHREAD REFS (TEXT w OR BODY a BODY b TEXT x)" },
 
+	/* seqset simplifications make args equal that weren't before */
+	{ "OR ( TO 1 INTHREAD REFS 1:4294967294 ) INTHREAD REFS 1:4294967294", "INTHREAD REFS (ALL)" },
+	{ "OR ( TO 1 NOT UID 1:5 ) UID 6:4294967294", "UID 6:4294967294" },
+	/* empty set after intersection becomes NOT ALL */
+	{ "OR ( TO 1 INTHREAD REFS ( 1:5 7:9 ) ) INTHREAD REFS NOT ALL", "INTHREAD REFS (NOT ALL)" },
+	{ "OR ( TO 1 INTHREAD REFS ( UID 1:5 UID 7:9 ) ) INTHREAD REFS NOT ALL", "INTHREAD REFS (NOT ALL)" },
+
 	/* nested INTHREADs are kept nested */
 	{ "INTHREAD REFS INTHREAD REFS BODY a", "INTHREAD REFS (INTHREAD REFS (BODY a))" },
 	{ "INTHREAD REFS NOT INTHREAD REFS BODY a", "INTHREAD REFS (NOT INTHREAD REFS (BODY a))" },
@@ -379,6 +386,14 @@ static void test_mail_search_args_simplify(void)
 		test_assert(mail_search_args_to_imap(str, args->args, FALSE,
 						     &error));
 		test_assert_idx(strcmp(str_c(str), tests[i].output) == 0, i);
+		test_assert_idx(test_search_args_are_initialized(args->args), i);
+
+		/* simplifying again must not change anything */
+		mail_search_args_simplify(args);
+		str_truncate(str, 0);
+		test_assert(mail_search_args_to_imap(str, args->args, FALSE,
+						     &error));
+		test_assert_strcmp_idx(str_c(str), tests[i].output, i);
 
 		test_assert_idx(test_search_args_are_initialized(args->args), i);
 		mail_search_args_unref(&args);
