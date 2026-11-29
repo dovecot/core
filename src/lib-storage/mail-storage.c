@@ -2236,8 +2236,12 @@ int mailbox_open_index_pvt(struct mailbox *box)
 		mail_storage_settings_to_index_flags(box->storage->set);
 	if ((box->flags & MAILBOX_FLAG_SAVEONLY) != 0)
 		index_flags |= MAIL_INDEX_OPEN_FLAG_SAVEONLY;
-	if (mail_index_open(box->index_pvt, index_flags) < 0)
+	if (mail_index_open(box->index_pvt, index_flags) < 0) {
+		/* the index is kept: when the index was to be created, it was
+		   moved to memory, and the next open of it succeeds */
+		mail_storage_set_index_error(box->storage, box->index_pvt);
 		return -1;
+	}
 	box->view_pvt = mail_index_view_open(box->index_pvt);
 	return 1;
 }

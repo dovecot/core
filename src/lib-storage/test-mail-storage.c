@@ -13,6 +13,10 @@
 #include "master-service.h"
 #include "test-mail-storage-common.h"
 
+#include <sys/stat.h>
+#include <dirent.h>
+#include <unistd.h>
+
 static const struct test_globals {
 	const char *str;
 	time_t timestamp;
@@ -1358,6 +1362,94 @@ static void test_mail_storage_dbox_index_memory(void)
 	test_end();
 }
 
+/* A private index that can't be opened: the mailbox close must not close an
+   index that isn't open, and the next attempt opens the index in memory. */
+static void test_mailbox_private_index_open_failure(void)
+{
+	struct test_mail_storage_ctx *ctx;
+	struct mailbox *box;
+	struct dirent *dp;
+	const char *dir;
+	DIR *d;
+
+	test_begin("mailbox private index that can't be opened");
+	if (geteuid() == 0) {
+		/* chmod() doesn't stop root */
+		test_end();
+		return;
+	}
+	ctx = test_mail_storage_init();
+	const char *const private_input[] = {
+		"mail_uid=", "mail_gid=",
+		t_strdup_printf("mail_index_private_path=%stestuser/pvt",
+				ctx->home_root),
+		NULL
+	};
+	struct test_mail_storage_settings set = {
+		.driver = "sdbox",
+		.hierarchy_sep = "/",
+		.extra_input = private_input,
+	};
+
+	/* make the private index */
+	test_mail_storage_init_user(ctx, &set);
+	box = mailbox_alloc(ctx->user->namespaces->list, "INBOX", 0);
+	test_assert(mailbox_open(box) == 0);
+	test_assert(mailbox_open_index_pvt(box) == 1);
+	test_assert(mailbox_get_path_to(box,
+		MAILBOX_LIST_PATH_TYPE_INDEX_PRIVATE, &dir) > 0);
+	dir = t_strdup(dir);
+	mailbox_free(&box);
+	test_mail_storage_deinit_user(ctx);
+
+	/* the existing index can't be read */
+	d = opendir(dir);
+	test_assert(d != NULL);
+	while (d != NULL && (dp = readdir(d)) != NULL) {
+		if (str_begins_with(dp->d_name, "dovecot.index.pvt")) {
+			test_assert(chmod(t_strdup_printf("%s/%s", dir,
+							  dp->d_name), 0) == 0);
+		}
+	}
+	if (d != NULL)
+		closedir(d);
+	set.keep_home = TRUE;
+	test_mail_storage_init_user(ctx, &set);
+
+	/* the failed open has the error, and the mailbox is closed */
+	box = mailbox_alloc(ctx->user->namespaces->list, "INBOX", 0);
+	test_assert(mailbox_open(box) == 0);
+	test_expect_errors(1);
+	test_assert(mailbox_open_index_pvt(box) < 0);
+	test_expect_no_more_errors();
+	test_assert(box->view_pvt == NULL);
+	test_assert(strstr(mailbox_get_last_internal_error(box, NULL),
+			   "dovecot.index.pvt") != NULL);
+	mailbox_free(&box);
+
+	/* the index that couldn't be opened is opened in memory the next time */
+	box = mailbox_alloc(ctx->user->namespaces->list, "INBOX", 0);
+	test_assert(mailbox_open(box) == 0);
+	test_expect_errors(1);
+	test_assert(mailbox_open_index_pvt(box) < 0);
+	test_expect_no_more_errors();
+	test_assert(mailbox_open_index_pvt(box) == 1);
+	test_assert(box->view_pvt != NULL);
+	mailbox_free(&box);
+
+	/* the index that was kept in memory isn't taken for the one of the
+	   directory by the next mailbox object */
+	box = mailbox_alloc(ctx->user->namespaces->list, "INBOX", 0);
+	test_assert(mailbox_open(box) == 0);
+	test_expect_errors(1);
+	test_assert(mailbox_open_index_pvt(box) < 0);
+	test_expect_no_more_errors();
+	mailbox_free(&box);
+	test_mail_storage_deinit_user(ctx);
+	test_mail_storage_deinit(&ctx);
+	test_end();
+}
+
 int main(int argc, char **argv)
 {
 	int ret;
@@ -1375,6 +1467,7 @@ int main(int argc, char **argv)
 		test_mailbox_list_index_repair_stale_guid,
 		test_mailbox_rename_create_child_status,
 		test_mail_storage_dbox_index_memory,
+		test_mailbox_private_index_open_failure,
 		test_mail_parse_human_timestamp,
 		test_mail_parse_human_timestamp_time_interval,
 		test_mail_parse_human_timestamp_fail,
