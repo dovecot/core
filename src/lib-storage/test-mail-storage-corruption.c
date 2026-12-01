@@ -878,6 +878,21 @@ static void test_mailbox_read_seq(struct mailbox *box, uint32_t seq)
 	(void)mailbox_transaction_commit(&trans);
 }
 
+static void test_mailbox_sync_recent(struct mailbox *box)
+{
+	struct mailbox_sync_context *ctx;
+	struct mailbox_sync_rec sync_rec;
+	struct mailbox_sync_status status;
+
+	/* The first sync sets the recent flags of the records. */
+	test_assert(mailbox_sync(box, 0) == 0);
+	/* A sync that doesn't fix the inconsistency, as imap does, keeps the
+	   recent flags and compares them to the records. */
+	ctx = mailbox_sync_init(box, 0);
+	while (mailbox_sync_next(ctx, &sync_rec)) ;
+	test_assert(mailbox_sync_deinit(&ctx, &status) == 0);
+}
+
 static void test_mailbox_search_result(struct mailbox *box)
 {
 	struct mailbox_transaction_context *trans;
@@ -899,7 +914,8 @@ static void test_mailbox_search_result(struct mailbox *box)
 	(void)mailbox_transaction_commit(&trans);
 }
 
-static void test_mailbox_index_uid_zero_at(unsigned int zero_idx)
+static void
+test_mailbox_index_uid_zero_at(unsigned int zero_idx, bool sync_recent)
 {
 	const struct test_mail_storage_settings set = {
 		.username = TEST_USERNAME,
@@ -954,6 +970,8 @@ static void test_mailbox_index_uid_zero_at(unsigned int zero_idx)
 	ns = mail_namespace_find_inbox(storage_ctx->user->namespaces);
 	box = mailbox_alloc(ns->list, "INBOX", 0);
 	test_assert(mailbox_open(box) == 0);
+	if (sync_recent)
+		test_mailbox_sync_recent(box);
 	test_mailbox_read_seq(box, zero_idx + 1);
 	test_mailbox_search_result(box);
 	test_mailbox_thread(box);
@@ -975,8 +993,10 @@ static void test_mailbox_index_uid_zero_at(unsigned int zero_idx)
 static void test_mailbox_index_uid_zero(void)
 {
 	test_begin("mailbox index record with uid=0");
-	for (unsigned int i = 0; i < 10; i++)
-		test_mailbox_index_uid_zero_at(i);
+	for (unsigned int i = 0; i < 10; i++) {
+		test_mailbox_index_uid_zero_at(i, FALSE);
+		test_mailbox_index_uid_zero_at(i, TRUE);
+	}
 	test_end();
 }
 

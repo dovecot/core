@@ -255,7 +255,9 @@ index_mailbox_expunge_unseen_recent(struct index_mailbox_sync_context *ctx)
 						     hdr->next_uid - 1);
 	}
 #ifdef DEBUG
-	if (!mail_index_view_is_inconsistent(view)) {
+	/* the UID lookup needs ascending records */
+	if (!mail_index_view_is_inconsistent(view) &&
+	    mail_index_view_have_verified_records(view)) {
 		const struct seq_range *range;
 		unsigned int i, count;
 
