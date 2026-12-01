@@ -1432,13 +1432,20 @@ static void test_mail_index_verify_records_cache(void)
 	test_end();
 }
 
-static struct mail_index *test_mail_index_open_zero_uids(void)
+/* Create an index with 4 records and open it after changing the UIDs of the
+   records to the given ones. Opening doesn't notice the corruption, except
+   that the last record's UID must be non-zero and < next_uid (5). Otherwise
+   the open fscks the index. */
+static struct mail_index *
+test_mail_index_open_with_uids(const uint32_t uids[4])
 {
 	struct mail_index *index;
 	struct mail_index_view *view;
 	struct mail_index_transaction *trans;
 	struct mail_index_sync_ctx *sync_ctx;
 	uint32_t seq;
+
+	i_assert(uids[3] > 0 && uids[3] < 5);
 
 	index = test_mail_index_init(TRUE);
 	view = mail_index_view_open(index);
@@ -1462,23 +1469,32 @@ static struct mail_index *test_mail_index_open_zero_uids(void)
 	uoff_t record_size = index->map->hdr.record_size;
 	test_mail_index_close(&index);
 
-	/* set the UIDs of seqs 1 and 3 to 0 */
+	/* change the UIDs */
 	const char *path = t_strconcat(test_mail_index_get_dir(),
 				       "/test.dovecot.index", NULL);
 	int fd = open(path, O_RDWR);
 	if (fd == -1)
 		i_fatal("open(%s) failed: %m", path);
-	uint32_t uid = 0;
-	for (seq = 1; seq <= 3; seq += 2) {
+	for (seq = 1; seq <= 4; seq++) {
 		uoff_t offset = hdr_size + (seq - 1) * record_size +
 			offsetof(struct mail_index_record, uid);
-		test_assert(pwrite(fd, &uid, sizeof(uid), offset) ==
-			    sizeof(uid));
+		if (uids[seq - 1] == seq)
+			continue;
+		test_assert(pwrite(fd, &uids[seq - 1], sizeof(uids[0]),
+				   offset) == sizeof(uids[0]));
 	}
 	i_close_fd(&fd);
 
 	/* opening doesn't notice the corruption */
 	return test_mail_index_open(FALSE);
+}
+
+static struct mail_index *test_mail_index_open_zero_uids(void)
+{
+	/* set the UIDs of seqs 1 and 3 to 0 */
+	static const uint32_t uids[4] = { 0, 2, 0, 4 };
+
+	return test_mail_index_open_with_uids(uids);
 }
 
 static void test_mail_index_commit_zero_uids(void)
