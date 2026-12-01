@@ -57,6 +57,11 @@ static const struct {
 	{ "a<p title=\"it's\">b", "a b" },
 	/* Backslash is not an escape character in HTML. */
 	{ "a<p title=\"c:\\\">b", "a b" },
+	/* Extra dashes or "--!>" still end a comment. */
+	{ "a<!-- ----- x ----- -->b", "ab" },
+	{ "a<!---- x --->b", "ab" },
+	{ "a<!-- x --!>b", "ab" },
+	{ "a<!-- x -- y -->b", "ab" },
 };
 
 static const char *test_blockquote_input[] = {

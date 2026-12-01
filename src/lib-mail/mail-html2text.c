@@ -269,7 +269,20 @@ parse_data(struct mail_html2text *ht,
 		case HTML_STATE_COMMENT_END:
 			if (c == '>')
 				ht->state = HTML_STATE_TEXT;
-			else if (!HTML_WHITESPACE(c))
+			else if (c == '-') {
+				/* "--->" and "----- -->" still end the comment,
+				   as in the HTML tokenizer's comment end state. */
+			} else if (c == '!') {
+				/* "--!>" ends the comment too. */
+				if (i+1 == size)
+					return i;
+				if (data[i+1] == '>') {
+					ht->state = HTML_STATE_TEXT;
+					i++;
+				} else {
+					ht->state = HTML_STATE_COMMENT;
+				}
+			} else if (!HTML_WHITESPACE(c))
 				ht->state = HTML_STATE_COMMENT;
 			break;
 		case HTML_STATE_SCRIPT:
