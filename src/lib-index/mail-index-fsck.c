@@ -631,6 +631,11 @@ int mail_index_verify_records(struct mail_index *index)
 	return mail_index_fsck(index) < 0 ? -1 : 0;
 }
 
+bool mail_index_view_have_verified_records(struct mail_index_view *view)
+{
+	return view->map->records_verified;
+}
+
 bool mail_index_view_verify_records(struct mail_index_view *view)
 {
 	struct mail_index *index = view->index;

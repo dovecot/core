@@ -1531,11 +1531,13 @@ static void test_mail_index_view_verify_records(void)
 	test_begin("mail index view verify records");
 	index = test_mail_index_open_zero_uids();
 	view = mail_index_view_open(index);
+	test_assert(!mail_index_view_have_verified_records(view));
 	/* the corruption error, fscking warning and 2 fsck errors */
 	test_expect_errors(4);
 	test_assert(!mail_index_view_verify_records(view));
 	test_expect_no_more_errors();
 	test_assert(mail_index_reset_fscked(index));
+	test_assert(!mail_index_view_have_verified_records(view));
 
 	/* the view still sees the old records, but the index was already
 	   fixed, so it's not fsck'd again */
@@ -1548,6 +1550,7 @@ static void test_mail_index_view_verify_records(void)
 	/* a new view sees the fixed records */
 	view = mail_index_view_open(index);
 	test_assert(mail_index_view_verify_records(view));
+	test_assert(mail_index_view_have_verified_records(view));
 	test_assert(mail_index_view_get_messages_count(view) == 2);
 	mail_index_view_close(&view);
 	test_mail_index_deinit(&index);
