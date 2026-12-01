@@ -218,7 +218,7 @@ index_mailbox_expunge_unseen_recent(struct index_mailbox_sync_context *ctx)
 	struct mailbox *box = ctx->ctx.box;
 	struct mail_index_view *view = ctx->ctx.box->view;
 	const struct mail_index_header *hdr;
-	uint32_t seq, start_uid, uid;
+	uint32_t seq, rec_uid, uid;
 
 	if (!array_is_created(&box->recent_flags))
 		return;
@@ -228,27 +228,38 @@ index_mailbox_expunge_unseen_recent(struct index_mailbox_sync_context *ctx)
 	   recent_flags may however contain the append UID, so we'll have to
 	   remove it separately */
 	hdr = mail_index_get_header(view);
-	if (ctx->messages_count == 0)
-		uid = 0;
-	else if (ctx->messages_count <= hdr->messages_count)
-		mail_index_lookup_uid(view, ctx->messages_count, &uid);
-	else {
+	if (ctx->messages_count > hdr->messages_count) {
 		i_assert(mail_index_view_is_inconsistent(view));
 		return;
 	}
 
-	for (seq = ctx->messages_count + 1; seq <= hdr->messages_count; seq++) {
-		start_uid = uid;
-		mail_index_lookup_uid(view, seq, &uid);
-		if (start_uid + 1 > uid - 1)
-			continue;
-
-		box->recent_flags_count -=
-			seq_range_array_remove_range(&box->recent_flags,
-						     start_uid + 1, uid - 1);
+	/* find the last valid UID of the already visible records. Corrupted
+	   records have UID 0 or >= next_uid. */
+	uid = 0;
+	for (seq = ctx->messages_count; seq > 0; seq--) {
+		mail_index_lookup_uid(view, seq, &rec_uid);
+		if (rec_uid > 0 && rec_uid < hdr->next_uid) {
+			uid = rec_uid;
+			break;
+		}
 	}
 
-	if (uid + 1 < hdr->next_uid) {
+	for (seq = ctx->messages_count + 1; seq <= hdr->messages_count; seq++) {
+		mail_index_lookup_uid(view, seq, &rec_uid);
+		/* skip corrupted records and records that aren't ascending */
+		if (rec_uid <= uid || rec_uid >= hdr->next_uid)
+			continue;
+
+		if (rec_uid - uid > 1) {
+			box->recent_flags_count -=
+				seq_range_array_remove_range(
+					&box->recent_flags, uid + 1,
+					rec_uid - 1);
+		}
+		uid = rec_uid;
+	}
+
+	if (hdr->next_uid - uid > 1) {
 		box->recent_flags_count -=
 			seq_range_array_remove_range(&box->recent_flags,
 						     uid + 1,

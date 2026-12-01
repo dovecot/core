@@ -919,6 +919,9 @@ test_mailbox_sync_recent(struct mailbox *box, uint32_t corrupted_seq)
 	while (mailbox_sync_next(ctx, &sync_rec)) ;
 	test_assert(mailbox_sync_deinit(&ctx, &status) == 0);
 	test_mailbox_valid_mails_recent(box, corrupted_seq);
+	/* A sync that fixes the inconsistency goes through all records. */
+	test_assert(mailbox_sync(box, 0) == 0);
+	test_mailbox_valid_mails_recent(box, corrupted_seq);
 }
 
 static void test_mailbox_search_result(struct mailbox *box)
