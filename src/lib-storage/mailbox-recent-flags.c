@@ -34,11 +34,14 @@ void mailbox_recent_flags_set_seqs(struct mailbox *box,
 				   struct mail_index_view *view,
 				   uint32_t seq1, uint32_t seq2)
 {
+	const struct mail_index_header *hdr = mail_index_get_header(view);
 	uint32_t uid;
 
 	for (; seq1 <= seq2; seq1++) {
 		mail_index_lookup_uid(view, seq1, &uid);
-		mailbox_recent_flags_set_uid(box, uid);
+		/* a corrupted index may have invalid UIDs */
+		if (uid != 0 && uid < hdr->next_uid)
+			mailbox_recent_flags_set_uid(box, uid);
 	}
 }
 

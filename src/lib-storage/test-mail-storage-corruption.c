@@ -29,6 +29,8 @@
    testing. */
 #define TEST_RANDOM_COUNT 30
 #define TEST_MAX_DETERMINISTIC_COUNT 30
+/* next_uid of a mailbox where 11 mails were saved */
+#define TEST_NEXT_UID 12
 
 struct test_storage_file {
 	/* relative to home */
@@ -878,7 +880,31 @@ static void test_mailbox_read_seq(struct mailbox *box, uint32_t seq)
 	(void)mailbox_transaction_commit(&trans);
 }
 
-static void test_mailbox_sync_recent(struct mailbox *box)
+static void test_mailbox_valid_mails_recent(struct mailbox *box,
+					    uint32_t corrupted_seq)
+{
+	struct mailbox_transaction_context *trans;
+	struct mail *mail;
+	uint32_t seq, count;
+
+	trans = mailbox_transaction_begin(box, 0, __func__);
+	mail = mail_alloc(trans, 0, NULL);
+	count = mail_index_view_get_messages_count(box->view);
+	for (seq = 1; seq <= count; seq++) {
+		/* The record with the invalid UID isn't recent, because UID 0
+		   and UIDs >= next_uid aren't added to the recent flags.
+		   Reading a record with UID 0 would also fsck the index. */
+		if (seq == corrupted_seq)
+			continue;
+		mail_set_seq(mail, seq);
+		test_assert_idx((mail_get_flags(mail) & MAIL_RECENT) != 0, seq);
+	}
+	mail_free(&mail);
+	(void)mailbox_transaction_commit(&trans);
+}
+
+static void
+test_mailbox_sync_recent(struct mailbox *box, uint32_t corrupted_seq)
 {
 	struct mailbox_sync_context *ctx;
 	struct mailbox_sync_rec sync_rec;
@@ -886,11 +912,13 @@ static void test_mailbox_sync_recent(struct mailbox *box)
 
 	/* The first sync sets the recent flags of the records. */
 	test_assert(mailbox_sync(box, 0) == 0);
+	test_mailbox_valid_mails_recent(box, corrupted_seq);
 	/* A sync that doesn't fix the inconsistency, as imap does, keeps the
 	   recent flags and compares them to the records. */
 	ctx = mailbox_sync_init(box, 0);
 	while (mailbox_sync_next(ctx, &sync_rec)) ;
 	test_assert(mailbox_sync_deinit(&ctx, &status) == 0);
+	test_mailbox_valid_mails_recent(box, corrupted_seq);
 }
 
 static void test_mailbox_search_result(struct mailbox *box)
@@ -915,7 +943,8 @@ static void test_mailbox_search_result(struct mailbox *box)
 }
 
 static void
-test_mailbox_index_uid_zero_at(unsigned int zero_idx, bool sync_recent)
+test_mailbox_index_invalid_uid_at(unsigned int invalid_idx, uint32_t uid,
+				  bool sync_recent)
 {
 	const struct test_mail_storage_settings set = {
 		.username = TEST_USERNAME,
@@ -928,7 +957,6 @@ test_mailbox_index_uid_zero_at(unsigned int zero_idx, bool sync_recent)
 	struct mail_namespace *ns;
 	struct mailbox *box;
 	const char *home, *dir, *path;
-	const uint32_t zero = 0;
 	int fd;
 
 	storage_ctx = test_mail_storage_init();
@@ -947,7 +975,7 @@ test_mailbox_index_uid_zero_at(unsigned int zero_idx, bool sync_recent)
 	test_storage_access(storage_ctx->user, FALSE);
 	test_mail_storage_deinit_user(storage_ctx);
 
-	/* set the record's UID to 0 */
+	/* set the record's UID */
 	home = t_strconcat(storage_ctx->home_root, TEST_USERNAME, NULL);
 	test_storage_index_write(home, "dovecot.index");
 	dir = test_storage_find_file(home, "dovecot.index");
@@ -958,8 +986,9 @@ test_mailbox_index_uid_zero_at(unsigned int zero_idx, bool sync_recent)
 	if (pread_full(fd, &hdr, sizeof(hdr), 0) <= 0)
 		i_fatal("pread(%s) failed: %m", path);
 	test_assert_ucmp(hdr.messages_count, ==, 10);
-	if (pwrite_full(fd, &zero, sizeof(zero),
-			hdr.header_size + zero_idx * hdr.record_size) < 0)
+	test_assert_ucmp(hdr.next_uid, ==, TEST_NEXT_UID);
+	if (pwrite_full(fd, &uid, sizeof(uid),
+			hdr.header_size + invalid_idx * hdr.record_size) < 0)
 		i_fatal("pwrite(%s) failed: %m", path);
 	i_close_fd(&fd);
 
@@ -971,13 +1000,13 @@ test_mailbox_index_uid_zero_at(unsigned int zero_idx, bool sync_recent)
 	box = mailbox_alloc(ns->list, "INBOX", 0);
 	test_assert(mailbox_open(box) == 0);
 	if (sync_recent)
-		test_mailbox_sync_recent(box);
-	test_mailbox_read_seq(box, zero_idx + 1);
+		test_mailbox_sync_recent(box, invalid_idx + 1);
+	test_mailbox_read_seq(box, invalid_idx + 1);
 	test_mailbox_search_result(box);
 	test_mailbox_thread(box);
 	mailbox_free(&box);
 
-	/* fsck dropped the uid=0 record, and the mailbox rebuild added the
+	/* fsck dropped the invalid record, and the mailbox rebuild added the
 	   mail back */
 	box = mailbox_alloc(ns->list, "INBOX", 0);
 	test_assert(mailbox_sync(box, 0) == 0);
@@ -990,12 +1019,21 @@ test_mailbox_index_uid_zero_at(unsigned int zero_idx, bool sync_recent)
 	test_mail_storage_deinit(&storage_ctx);
 }
 
-static void test_mailbox_index_uid_zero(void)
+static void test_mailbox_index_invalid_uid(void)
 {
-	test_begin("mailbox index record with uid=0");
-	for (unsigned int i = 0; i < 10; i++) {
-		test_mailbox_index_uid_zero_at(i, FALSE);
-		test_mailbox_index_uid_zero_at(i, TRUE);
+	const uint32_t uids[] = { 0, TEST_NEXT_UID, UINT32_MAX };
+
+	test_begin("mailbox index record with invalid uid");
+	for (unsigned int u = 0; u < N_ELEMENTS(uids); u++) {
+		for (unsigned int i = 0; i < 10; i++) {
+			test_mailbox_index_invalid_uid_at(i, uids[u], FALSE);
+			/* A first record with UID > next_uid makes the lookup
+			   of the recent UID range find nothing. */
+			if (i > 0 || uids[u] <= TEST_NEXT_UID) {
+				test_mailbox_index_invalid_uid_at(i, uids[u],
+								  TRUE);
+			}
+		}
 	}
 	test_end();
 }
@@ -1131,7 +1169,7 @@ int main(int argc, char **argv)
 		test_mdbox_map_next_uid_too_large,
 		test_mdbox_map_highest_file_id_too_large,
 		test_mailbox_next_uid_too_large,
-		test_mailbox_index_uid_zero,
+		test_mailbox_index_invalid_uid,
 		test_mdbox_append_stale_input,
 		NULL
 	};
