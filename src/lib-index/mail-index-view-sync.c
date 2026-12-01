@@ -536,6 +536,7 @@ static int mail_index_view_sync_init_fix(struct mail_index_view_sync_ctx *ctx)
 				     view->index->filepath, reason);
 		return ret;
 	}
+	view->inconsistency_id = view->index->inconsistency_id;
 	view->inconsistent = FALSE;
 	return 0;
 }

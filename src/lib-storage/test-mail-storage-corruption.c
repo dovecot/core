@@ -903,21 +903,26 @@ static void test_mailbox_valid_mails_recent(struct mailbox *box,
 	(void)mailbox_transaction_commit(&trans);
 }
 
-static void
-test_mailbox_sync_recent(struct mailbox *box, uint32_t corrupted_seq)
+static void test_mailbox_sync_no_fix(struct mailbox *box)
 {
 	struct mailbox_sync_context *ctx;
 	struct mailbox_sync_rec sync_rec;
 	struct mailbox_sync_status status;
 
+	ctx = mailbox_sync_init(box, 0);
+	while (mailbox_sync_next(ctx, &sync_rec)) ;
+	test_assert(mailbox_sync_deinit(&ctx, &status) == 0);
+}
+
+static void
+test_mailbox_sync_recent(struct mailbox *box, uint32_t corrupted_seq)
+{
 	/* The first sync sets the recent flags of the records. */
 	test_assert(mailbox_sync(box, 0) == 0);
 	test_mailbox_valid_mails_recent(box, corrupted_seq);
 	/* A sync that doesn't fix the inconsistency, as imap does, keeps the
 	   recent flags and compares them to the records. */
-	ctx = mailbox_sync_init(box, 0);
-	while (mailbox_sync_next(ctx, &sync_rec)) ;
-	test_assert(mailbox_sync_deinit(&ctx, &status) == 0);
+	test_mailbox_sync_no_fix(box);
 	test_mailbox_valid_mails_recent(box, corrupted_seq);
 	/* A sync that fixes the inconsistency goes through all records. */
 	test_assert(mailbox_sync(box, 0) == 0);
@@ -1005,6 +1010,10 @@ test_mailbox_index_invalid_uid_at(unsigned int invalid_idx, uint32_t uid,
 	if (sync_recent)
 		test_mailbox_sync_recent(box, invalid_idx + 1);
 	test_mailbox_read_seq(box, invalid_idx + 1);
+	/* Reading a record with UID 0 fscks the index. Syncing with the fix
+	   flag must fix the view, so a sync without the flag succeeds. */
+	test_assert(mailbox_sync(box, 0) == 0);
+	test_mailbox_sync_no_fix(box);
 	test_mailbox_search_result(box);
 	test_mailbox_thread(box);
 	mailbox_free(&box);

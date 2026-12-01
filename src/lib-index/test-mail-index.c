@@ -1654,6 +1654,88 @@ static void test_mail_index_view_verify_records(void)
 	test_end();
 }
 
+static void test_mail_index_view_fix_inconsistent(void)
+{
+	struct mail_index *index;
+	struct mail_index_view *view;
+	struct mail_index_view_sync_ctx *sync_ctx;
+	struct mail_index_view_sync_rec sync_rec;
+	struct mail_index_transaction *trans;
+	const struct mail_index_record *rec;
+	bool delayed_expunges;
+
+	test_begin("mail index view fix inconsistent");
+	index = test_mail_index_open_zero_uids();
+	view = mail_index_view_open(index);
+	test_assert(!mail_index_view_is_inconsistent(view));
+
+	/* looking up a uid=0 record fscks the index and breaks the view:
+	   the corruption error, fscking warning and 2 fsck errors */
+	test_expect_errors(4);
+	rec = mail_index_lookup(view, 1);
+	test_assert(rec->uid == 0);
+	test_expect_no_more_errors();
+	test_assert(mail_index_reset_fscked(index));
+	test_assert(mail_index_view_is_inconsistent(view));
+
+	/* fixing the view makes it usable again */
+	sync_ctx = mail_index_view_sync_begin(view,
+		MAIL_INDEX_VIEW_SYNC_FLAG_FIX_INCONSISTENT);
+	test_assert(!mail_index_view_sync_next(sync_ctx, &sync_rec));
+	test_assert(mail_index_view_sync_commit(&sync_ctx,
+						&delayed_expunges) == 0);
+	test_assert(!mail_index_view_is_inconsistent(view));
+	test_assert(mail_index_view_get_messages_count(view) == 2);
+
+	sync_ctx = mail_index_view_sync_begin(view, 0);
+	test_assert(!mail_index_view_sync_next(sync_ctx, &sync_rec));
+	test_assert(mail_index_view_sync_commit(&sync_ctx,
+						&delayed_expunges) == 0);
+	trans = mail_index_transaction_begin(view, 0);
+	mail_index_update_flags(trans, 1, MODIFY_ADD, MAIL_SEEN);
+	test_assert(mail_index_transaction_commit(&trans) == 0);
+	test_assert(!mail_index_view_is_inconsistent(view));
+	mail_index_view_close(&view);
+	test_mail_index_deinit(&index);
+	test_end();
+}
+
+static void test_mail_index_view_fix_inconsistent_corrupted(void)
+{
+	static const uint32_t uids[4] = { 1, 2, 3, 4 };
+	struct mail_index *index;
+	struct mail_index_view *view;
+	struct mail_index_view_sync_ctx *sync_ctx;
+	struct mail_index_view_sync_rec sync_rec;
+	bool delayed_expunges;
+
+	test_begin("mail index view fix inconsistent after marking corrupted");
+	index = test_mail_index_open_with_uids(uids);
+	view = mail_index_view_open(index);
+
+	/* marking the index corrupted invalidates all views, so syncing
+	   them can't fix them */
+	mail_index_mark_corrupted(index);
+	test_assert(mail_index_view_is_inconsistent(view));
+
+	sync_ctx = mail_index_view_sync_begin(view,
+		MAIL_INDEX_VIEW_SYNC_FLAG_FIX_INCONSISTENT);
+	test_assert(!mail_index_view_sync_next(sync_ctx, &sync_rec));
+	test_assert(mail_index_view_sync_commit(&sync_ctx,
+						&delayed_expunges) == 0);
+	test_assert(mail_index_view_is_inconsistent(view));
+
+	test_expect_error_string("view is inconsistent");
+	sync_ctx = mail_index_view_sync_begin(view, 0);
+	test_assert(!mail_index_view_sync_next(sync_ctx, &sync_rec));
+	test_assert(mail_index_view_sync_commit(&sync_ctx,
+						&delayed_expunges) < 0);
+	test_expect_no_more_errors();
+	mail_index_view_close(&view);
+	test_mail_index_deinit(&index);
+	test_end();
+}
+
 static void test_mail_index_open_fsck_with_short_log(void)
 {
 	struct {
@@ -1954,6 +2036,8 @@ int main(void)
 		test_mail_index_commit_zero_uids,
 		test_mail_index_commit_invalid_uids,
 		test_mail_index_view_verify_records,
+		test_mail_index_view_fix_inconsistent,
+		test_mail_index_view_fix_inconsistent_corrupted,
 		test_mail_index_header_update_lowwaters,
 		test_mail_index_verify_records_cache,
 		test_mail_index_keywords_out_of_order,
