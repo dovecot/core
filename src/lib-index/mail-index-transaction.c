@@ -193,7 +193,7 @@ mail_index_transaction_commit_real(struct mail_index_transaction *t,
 	if (t->corrupted_uids) {
 		mail_index_set_error(t->view->index,
 			"Corrupted index file %s: "
-			"Transaction refers to a record with uid=0",
+			"Transaction refers to a record with an invalid UID",
 			t->view->index->filepath);
 		/* the view's sequences can't be trusted */
 		t->view->index->inconsistency_id++;
@@ -203,7 +203,7 @@ mail_index_transaction_commit_real(struct mail_index_transaction *t,
 	mail_transaction_log_get_head(log, &log_seq1, &log_offset1);
 	if (mail_transaction_log_append_commit(&ctx) < 0 || ret < 0) {
 		if (t->corrupted_uids) {
-			/* drop the uid=0 records. this is done only after
+			/* drop the invalid records. this is done only after
 			   the log is unlocked by the append commit. */
 			(void)mail_index_fsck(t->view->index);
 		}

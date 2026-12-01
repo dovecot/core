@@ -246,7 +246,13 @@ void mail_index_transaction_seq_range_to_uid(struct mail_index_transaction *t,
 			/* the commit will fail anyway */
 			return;
 		}
-		i_assert(uid1 > prev_uid);
+		/* The records are unverified, so their UIDs may be duplicate
+		   or not ascending. */
+		if (uid1 <= prev_uid || uid2 < uid1 ||
+		    uid2 - uid1 < range->seq2 - range->seq1) {
+			t->corrupted_uids = TRUE;
+			return;
+		}
 		if (uid2 - uid1 == range->seq2 - range->seq1) {
 			/* simple conversion */
 			range->seq1 = uid1;

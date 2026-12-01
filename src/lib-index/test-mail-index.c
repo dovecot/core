@@ -1539,6 +1539,87 @@ static void test_mail_index_commit_zero_uids(void)
 	test_end();
 }
 
+enum test_invalid_uids_update {
+	/* the same flag update for seqs 2 and 3: one range */
+	TEST_INVALID_UIDS_FLAGS,
+	TEST_INVALID_UIDS_KEYWORDS,
+	/* different flag updates for seqs 2 and 3: two ranges */
+	TEST_INVALID_UIDS_TWO_RANGES,
+	/* a flag update for seqs 1..3 */
+	TEST_INVALID_UIDS_RANGE_1_3,
+};
+
+static void
+test_mail_index_commit_invalid_uids_one(const uint32_t uids[4],
+					enum test_invalid_uids_update update)
+{
+	struct mail_index *index;
+	struct mail_index_view *view;
+	struct mail_index_transaction *trans;
+	struct mail_keywords *keywords;
+	const char *const keyword_names[] = { "kw", NULL };
+
+	index = test_mail_index_open_with_uids(uids);
+	view = mail_index_view_open(index);
+	trans = mail_index_transaction_begin(view, 0);
+	switch (update) {
+	case TEST_INVALID_UIDS_FLAGS:
+		mail_index_update_flags(trans, 2, MODIFY_ADD, MAIL_DELETED);
+		mail_index_update_flags(trans, 3, MODIFY_ADD, MAIL_DELETED);
+		break;
+	case TEST_INVALID_UIDS_KEYWORDS:
+		keywords = mail_index_keywords_create(index, keyword_names);
+		mail_index_update_keywords(trans, 2, MODIFY_ADD, keywords);
+		mail_index_update_keywords(trans, 3, MODIFY_ADD, keywords);
+		mail_index_keywords_unref(&keywords);
+		break;
+	case TEST_INVALID_UIDS_TWO_RANGES:
+		mail_index_update_flags(trans, 2, MODIFY_ADD, MAIL_DELETED);
+		mail_index_update_flags(trans, 3, MODIFY_ADD, MAIL_SEEN);
+		break;
+	case TEST_INVALID_UIDS_RANGE_1_3:
+		mail_index_update_flags_range(trans, 1, 3, MODIFY_ADD,
+					      MAIL_DELETED);
+		break;
+	}
+	/* the corruption error, fscking warning and 2 fsck errors */
+	test_expect_errors(4);
+	test_assert_idx(mail_index_transaction_commit(&trans) < 0, update);
+	test_expect_no_more_errors();
+	test_assert_idx(mail_index_reset_fscked(index), update);
+	mail_index_view_close(&view);
+	test_mail_index_deinit(&index);
+}
+
+static void test_mail_index_commit_invalid_uids(void)
+{
+	/* Duplicate UIDs and UIDs that aren't ascending. The last UID must be
+	   valid for opening the index. */
+	static const struct {
+		uint32_t uids[4];
+		enum test_invalid_uids_update update;
+	} tests[] = {
+		/* the range's last UID is the same as the first UID */
+		{ { 1, 2, 2, 4 }, TEST_INVALID_UIDS_FLAGS },
+		{ { 1, 2, 2, 4 }, TEST_INVALID_UIDS_KEYWORDS },
+		/* the range's last UID is lower than the first UID */
+		{ { 1, 3, 2, 4 }, TEST_INVALID_UIDS_FLAGS },
+		{ { 1, 3, 2, 4 }, TEST_INVALID_UIDS_KEYWORDS },
+		/* the second range's UID isn't higher than the first's */
+		{ { 1, 3, 2, 4 }, TEST_INVALID_UIDS_TWO_RANGES },
+		/* the range is split, and the rest starts with the same UID
+		   that the first part ended with */
+		{ { 1, 1, 4, 4 }, TEST_INVALID_UIDS_RANGE_1_3 },
+	};
+
+	test_begin("mail index commit updates to records with invalid uids");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		test_mail_index_commit_invalid_uids_one(tests[i].uids,
+							tests[i].update);
+	}
+	test_end();
+}
+
 static void test_mail_index_view_verify_records(void)
 {
 	struct mail_index *index;
@@ -1871,6 +1952,7 @@ int main(void)
 		test_mail_index_keyword_update_avoid_after_replace,
 		test_mail_index_verify_records,
 		test_mail_index_commit_zero_uids,
+		test_mail_index_commit_invalid_uids,
 		test_mail_index_view_verify_records,
 		test_mail_index_header_update_lowwaters,
 		test_mail_index_verify_records_cache,
