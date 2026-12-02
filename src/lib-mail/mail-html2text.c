@@ -138,7 +138,11 @@ static bool html_entity_get_unichar(const char *name, unichar_t *chr_r)
 	      str_to_uint32_hex(name+2, &chr) == 0) ||
 	     str_to_uint32(name+1, &chr) == 0) &&
 	     uni_is_valid_ucs4(chr)) {
-		*chr_r = chr;
+		/* a null character reference would decode to a NUL byte,
+		   which would truncate the C string view of the output;
+		   emit a space instead, consistent with the NUL
+		   replacements in the header decoding paths */
+		*chr_r = chr == 0 ? ' ' : chr;
 		return TRUE;
 	}
 

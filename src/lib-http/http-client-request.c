@@ -529,7 +529,7 @@ http_client_request_add_header_full(struct http_client_request *req,
 	else if (replace_existing) {
 		/* Don't delete CRLF */
 		size_t old_value_len = next_pos - value_pos - 2;
-		str_replace(req->headers, value_pos, old_value_len, value);
+		str_replace_data(req->headers, value_pos, old_value_len, value);
 	}
 }
 
