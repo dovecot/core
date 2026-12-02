@@ -165,3 +165,17 @@ void str_truncate_utf8(string_t *str, size_t len)
 		return;
 	str_truncate(str, uni_utf8_data_truncate(str_data(str), size, len));
 }
+
+void str_replace(string_t *str, char from, char to)
+{
+	char *data = str_c_modifiable(str);
+	size_t i = 0, len = str_len(str);
+
+	while (i < len) {
+		char *pos = memchr(data + i, from, len - i);
+		if (pos == NULL)
+			break;
+		*pos = to;
+		i = (size_t)(pos - data) + 1;
+	}
+}
