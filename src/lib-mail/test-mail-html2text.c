@@ -42,6 +42,26 @@ static const struct {
 	{ "a&#xe4;", "a\xC3\xA4" },
 	{ "&#8364;", "\xE2\x82\xAC" },
 	{ "&#deee;", "" }, // invalid codepoint
+
+	/* A quote only starts an attribute value right after '='. A stray
+	   quote must not swallow the rest of the message. */
+	{ "a<img src=\"x.png\"\" alt=\"\">b c<p>d",
+	  "a b c d" },
+	{ "a<div style=\\\"color:red\\\">b</div>c",
+	  "a b c" },
+	{ "a<td x\"y>b</td>c", "a b c" },
+	{ "a<p data-x=foo\"bar>b", "a b" },
+	/* Real quoted values still hide '>' and the other quote character. */
+	{ "a<p title= \"x>y\">b", "a b" },
+	{ "a<p title='it\"s'>b", "a b" },
+	{ "a<p title=\"it's\">b", "a b" },
+	/* Backslash is not an escape character in HTML. */
+	{ "a<p title=\"c:\\\">b", "a b" },
+	/* Extra dashes or "--!>" still end a comment. */
+	{ "a<!-- ----- x ----- -->b", "ab" },
+	{ "a<!---- x --->b", "ab" },
+	{ "a<!-- x --!>b", "ab" },
+	{ "a<!-- x -- y -->b", "ab" },
 };
 
 static const char *test_blockquote_input[] = {
