@@ -340,7 +340,11 @@ int imapc_transaction_save_commit_pre(struct mail_save_context *_ctx)
 	for (i = 0; i < ctx->save_count; i++)
 		mail_index_expunge(ctx->trans, last_seq - i);
 
-	if (!ctx->failed && array_is_created(&ctx->dest_saved_uids)) {
+	/* Return the saved UIDs only if all of them are known. The server
+	   may have returned COPYUID or APPENDUID only for some of the mails,
+	   or overlapping UIDs. */
+	if (!ctx->failed && array_is_created(&ctx->dest_saved_uids) &&
+	    seq_range_count(&ctx->dest_saved_uids) == ctx->save_count) {
 		changes->uid_validity = ctx->dest_uid_validity;
 		array_append_array(&changes->saved_uids, &ctx->dest_saved_uids);
 	}
@@ -676,25 +680,28 @@ static void imapc_copy_bulk_callback(const struct imapc_command_reply *reply,
 		if (null_strcasecmp(reply->resp_text_key, "COPYUID") == 0)
 			(void)imapc_save_copyuid(ctx, reply, &uid, &uid_count);
 	} else if (reply->state == IMAPC_COMMAND_STATE_OK) {
-		if (reply->resp_text_key != NULL &&
-		   strcasecmp(reply->resp_text_key, "COPYUID") == 0 &&
-		   imapc_save_copyuid(ctx, reply, &uid, &uid_count)) {
-			if (uid_count == seq_range_count(&request->uids))
-				ctx->finished = TRUE;
-			else {
-				/* UID COPY silently skips UIDs that were
-				   expunged in the remote server before we
-				   saw the EXPUNGE. imapc_mail_copy_bulk_flush()
-				   should normally prevent this, except with
-				   imapc_features=no-msn-updates. The copied
-				   mails are expunged by the rollback, which
-				   requires the "t" and "e" rights in the
-				   remote mailbox. */
-				ctx->failed = TRUE;
-				mail_storage_set_error(ctx->mbox->box.storage,
-					MAIL_ERROR_EXPUNGED,
-					"Some of the requested messages no longer exist.");
-			}
+		if (null_strcasecmp(reply->resp_text_key, "COPYUID") == 0 &&
+		    imapc_save_copyuid(ctx, reply, &uid, &uid_count) &&
+		    uid_count != seq_range_count(&request->uids)) {
+			/* UID COPY silently skips UIDs that were expunged in
+			   the remote server before we saw the EXPUNGE.
+			   imapc_mail_copy_bulk_flush() should normally
+			   prevent this, except with
+			   imapc_features=no-msn-updates. The copied mails are
+			   expunged by the rollback, which requires the "t"
+			   and "e" rights in the remote mailbox. */
+			ctx->failed = TRUE;
+			mail_storage_set_error(ctx->mbox->box.storage,
+				MAIL_ERROR_EXPUNGED,
+				"Some of the requested messages no longer exist.");
+		} else {
+			/* All mails were copied. Without a usable COPYUID
+			   (e.g. no read right in the remote mailbox) the saved
+			   UIDs are unknown, and
+			   imapc_transaction_save_commit_pre() returns none.
+			   This also accepts an OK where the server copied
+			   nothing, because it can't be told apart. */
+			ctx->finished = TRUE;
 		}
 	} else {
 		imapc_copy_set_error(ctx, reply);
