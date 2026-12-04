@@ -47,6 +47,7 @@ struct imapc_save_cmd_context {
 
 void imapc_transaction_save_rollback(struct mail_save_context *_ctx);
 static void imapc_mail_copy_bulk_flush(struct imapc_mailbox *mbox);
+static bool imapc_is_mail_expunged(struct imapc_mailbox *mbox, uint32_t uid);
 
 struct mail_save_context *
 imapc_save_alloc(struct mailbox_transaction_context *t)
@@ -696,13 +697,52 @@ static void imapc_copy_bulk_callback(const struct imapc_command_reply *reply,
 	imapc_client_stop(mbox->storage->client->client);
 }
 
+static bool
+imapc_copy_uids_exist(struct imapc_mailbox *mbox,
+		      const ARRAY_TYPE(seq_range) *uids)
+{
+	struct imapc_msgmap *msgmap =
+		imapc_client_mailbox_get_msgmap(mbox->client_box);
+	struct seq_range_iter iter;
+	unsigned int n = 0;
+	uint32_t uid, rseq;
+
+	seq_range_array_iter_init(&iter, uids);
+	while (seq_range_array_iter_nth(&iter, n++, &uid)) {
+		if (imapc_is_mail_expunged(mbox, uid) ||
+		    !imapc_msgmap_uid_to_rseq(msgmap, uid, &rseq))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 static void imapc_mail_copy_bulk_flush(struct imapc_mailbox *mbox)
 {
+	struct imapc_copy_request *request = mbox->pending_copy_request;
+	struct imapc_save_context *ctx;
 	struct imapc_command *cmd;
 
-	i_assert(mbox != NULL);
-	i_assert(mbox->pending_copy_request != NULL);
+	i_assert(request != NULL);
 	i_assert(mbox->client_box != NULL);
+	ctx = request->sctx;
+
+	/* UID COPY silently skips UIDs that the server has already expunged.
+	   Wait for the pending commands (especially IDLE) to finish, so all
+	   the EXPUNGEs the server sent before the UID COPY are seen. Then
+	   none of the UIDs can be missing from the server's view. */
+	imapc_client_mailbox_wait_commands(mbox->client_box);
+	/* If the mailbox is no longer opened, send the COPY anyway so it
+	   fails with the disconnection error. */
+	if (imapc_client_mailbox_is_opened(mbox->client_box) &&
+	    !imapc_copy_uids_exist(mbox, &request->uids)) {
+		mail_storage_set_error(ctx->mbox->box.storage,
+				       MAIL_ERROR_EXPUNGED,
+				       "Some of the requested messages no longer exist.");
+		ctx->failed = TRUE;
+		imapc_copy_request_free(&mbox->pending_copy_request);
+		imapc_copy_bulk_ctx_deinit(ctx);
+		return;
+	}
 
 	cmd = imapc_client_mailbox_cmd(mbox->client_box,
 				       imapc_copy_bulk_callback,
@@ -747,7 +787,7 @@ imapc_mail_copy_bulk_delayed_send_or_merge(struct imapc_save_context *ctx,
 		/* send the previous COPY and create new one after
 		   waiting for this one to be finished. */
 		imapc_mail_copy_bulk_flush(mbox);
-		imapc_copy_bulk_finish(mbox->pending_copy_request->sctx);
+		imapc_copy_bulk_finish(ctx);
 	}
 	if (mbox->pending_copy_request == NULL) {
 		mbox->pending_copy_request =
