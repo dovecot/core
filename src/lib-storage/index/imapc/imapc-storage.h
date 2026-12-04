@@ -196,7 +196,6 @@ struct imapc_mailbox {
 	bool state_fetching:1;
 	bool state_fetching_uid1:1;
 	bool state_fetched_success:1;
-	bool rollback_pending:1;
 	bool delayed_untagged_exists:1;
 	/* The remote mailbox has changes (new mails, UIDVALIDITY change) that
 	   the next sync must handle, even if the local index has no

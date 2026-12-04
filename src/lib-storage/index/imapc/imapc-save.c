@@ -207,47 +207,6 @@ imapc_save_noop_callback(const struct imapc_command_reply *reply ATTR_UNUSED,
 }
 
 static void
-imapc_copy_rollback_store_callback(const struct imapc_command_reply *reply ATTR_UNUSED,
-				   void *context)
-{
-	struct imapc_save_context *ctx = context;
-	/* Can't do much about a non successful STORE here */
-	if (reply->state != IMAPC_COMMAND_STATE_OK) {
-		e_error(ctx->src_mbox->box.event,
-			"imapc: Failed to set \\Deleted flag for rolling back "
-			"failed copy: %s", reply->text_full);
-		ctx->src_mbox->rollback_pending = FALSE;
-		ctx->finished = TRUE;
-		ctx->failed = TRUE;
-	} else {
-		i_assert(ctx->src_mbox->rollback_pending);
-	}
-	/* No need stop the imapc client here there is always an additional
-	   expunge callback after this. */
-}
-
-static void
-imapc_copy_rollback_expunge_callback(const struct imapc_command_reply *reply ATTR_UNUSED,
-				     void *context)
-{
-	struct imapc_save_context *ctx = context;
-
-	/* Can't do much about a non successful EXPUNGE here */
-	if (reply->state != IMAPC_COMMAND_STATE_OK) {
-		e_error(ctx->src_mbox->box.event,
-			"imapc: Failed to expunge messages for rolling back "
-			"failed copy: %s", reply->text_full);
-		ctx->src_mbox->rollback_pending = FALSE;
-		ctx->finished = TRUE;
-		ctx->failed = TRUE;
-	} else {
-		ctx->finished = TRUE;
-		ctx->src_mbox->rollback_pending = FALSE;
-	}
-	imapc_client_stop(ctx->src_mbox->storage->client->client);
-}
-
-static void
 imapc_append_keywords(string_t *str, struct mail_keywords *kw)
 {
 	const ARRAY_TYPE(keywords) *kw_arr;
@@ -415,27 +374,69 @@ void imapc_transaction_save_commit_post(struct mail_save_context *_ctx,
 	imapc_transaction_save_rollback(_ctx);
 }
 
-static void
-imapc_expunge_send_cmd_str(struct imapc_save_context *ctx,
-			   string_t *uids)
-{
-	struct imapc_command *store_cmd, *expunge_cmd;
+struct imapc_save_rollback_context {
+	struct imapc_save_context *ctx;
+	const char *cmd_name;
+	int ret;
+};
 
-	store_cmd = imapc_client_mailbox_cmd(ctx->src_mbox->client_box,
-					     imapc_copy_rollback_store_callback,
-					     ctx);
-	expunge_cmd = imapc_client_mailbox_cmd(ctx->src_mbox->client_box,
-					       imapc_copy_rollback_expunge_callback,
-					       ctx);
-	ctx->src_mbox->rollback_pending = TRUE;
-	imapc_command_sendf(store_cmd, "UID STORE %1s +FLAGS (\\Deleted)",
-			    str_c(uids));
-	imapc_command_sendf(expunge_cmd, "UID EXPUNGE %1s", str_c(uids));
+static void
+imapc_save_rollback_callback(const struct imapc_command_reply *reply,
+			     void *context)
+{
+	struct imapc_save_rollback_context *rctx = context;
+
+	if (reply->state == IMAPC_COMMAND_STATE_OK)
+		rctx->ret = 0;
+	else {
+		/* Can't do much about a failure here */
+		e_error(rctx->ctx->mbox->box.event,
+			"imapc: %s failed while rolling back saved mails: %s",
+			rctx->cmd_name, reply->text_full);
+		rctx->ret = -1;
+	}
+	imapc_client_stop(rctx->ctx->mbox->storage->client->client);
+}
+
+static struct imapc_command *
+imapc_save_rollback_cmd(struct imapc_save_rollback_context *rctx,
+			struct imapc_client_mailbox *client_box,
+			const char *cmd_name)
+{
+	rctx->cmd_name = cmd_name;
+	rctx->ret = -2;
+	return imapc_client_mailbox_cmd(client_box,
+					imapc_save_rollback_callback, rctx);
+}
+
+static int imapc_save_rollback_wait(struct imapc_save_rollback_context *rctx)
+{
+	while (rctx->ret == -2)
+		imapc_client_run(rctx->ctx->mbox->storage->client->client);
+	return rctx->ret;
+}
+
+static void
+imapc_save_rollback_expunge_uids(struct imapc_save_rollback_context *rctx,
+				 struct imapc_client_mailbox *client_box,
+				 const char *uids)
+{
+	struct imapc_command *cmd;
+
+	cmd = imapc_save_rollback_cmd(rctx, client_box, "UID STORE");
+	imapc_command_sendf(cmd, "UID STORE %1s +FLAGS (\\Deleted)", uids);
+	(void)imapc_save_rollback_wait(rctx);
+
+	cmd = imapc_save_rollback_cmd(rctx, client_box, "UID EXPUNGE");
+	imapc_command_sendf(cmd, "UID EXPUNGE %1s", uids);
+	(void)imapc_save_rollback_wait(rctx);
 }
 
 static void
 imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 {
+	struct imapc_save_rollback_context rctx = { .ctx = ctx };
+	struct imapc_client_mailbox *client_box = ctx->src_mbox->client_box;
 	string_t *uids_str;
 	struct seqset_builder *seqset_builder;
 	struct seq_range_iter iter;
@@ -460,9 +461,8 @@ imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 			/* Maximum length is reached send the rollback
 			   and wait for it to be finished. */
 			seqset_builder_deinit(&seqset_builder);
-			imapc_expunge_send_cmd_str(ctx, uids_str);
-			while (ctx->src_mbox->rollback_pending)
-				imapc_mailbox_run_nofetch(ctx->src_mbox);
+			imapc_save_rollback_expunge_uids(&rctx, client_box,
+							 str_c(uids_str));
 
 			/* Truncate the uids_str and create a new
 			   seqset_builder for the next command */
@@ -474,10 +474,10 @@ imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 		}
 	}
 	seqset_builder_deinit(&seqset_builder);
-	if (str_len(uids_str) > 0)
-		imapc_expunge_send_cmd_str(ctx, uids_str);
-	while (ctx->src_mbox->rollback_pending)
-		imapc_mailbox_run_nofetch(ctx->src_mbox);
+	if (str_len(uids_str) > 0) {
+		imapc_save_rollback_expunge_uids(&rctx, client_box,
+						 str_c(uids_str));
+	}
 }
 
 static void imapc_copy_request_free(struct imapc_copy_request **_request)
@@ -524,8 +524,6 @@ void imapc_transaction_save_rollback(struct mail_save_context *_ctx)
 	/* Expunge all added messages from index */
 	if (ctx->failed && array_is_created(&ctx->dest_saved_uids)) {
 		i_assert(ctx->src_mbox != NULL);
-		/* Make sure context is not finished already */
-		ctx->finished = FALSE;
 		imapc_rollback_send_expunge(ctx);
 		array_free(&ctx->dest_saved_uids);
 	}
