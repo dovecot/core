@@ -556,14 +556,12 @@ void imapc_transaction_save_rollback(struct mail_save_context *_ctx)
 
 static bool imapc_save_copyuid(struct imapc_save_context *ctx,
 			       const struct imapc_command_reply *reply,
-			       uint32_t *uid_r, unsigned int *uid_count_r)
+			       unsigned int *uid_count_r)
 {
 	ARRAY_TYPE(seq_range) dest_uidset, source_uidset;
-	struct seq_range_iter iter;
 	const char *const *args;
 	uint32_t uid_validity;
 
-	*uid_r = 0;
 	*uid_count_r = 0;
 
 	/* <uidvalidity> <source uid-set> <dest uid-set> */
@@ -591,9 +589,6 @@ static bool imapc_save_copyuid(struct imapc_save_context *ctx,
 
 	seq_range_array_merge(&ctx->dest_saved_uids, &dest_uidset);
 	*uid_count_r = seq_range_count(&dest_uidset);
-
-	seq_range_array_iter_init(&iter, &dest_uidset);
-	(void)seq_range_array_iter_nth(&iter, 0, uid_r);
 	return TRUE;
 }
 
@@ -616,14 +611,11 @@ imapc_copy_simple_callback(const struct imapc_command_reply *reply,
 			   void *context)
 {
 	struct imapc_save_cmd_context *ctx = context;
-	unsigned int uid_count;
-	uint32_t uid = 0;
 
 	if (reply->state == IMAPC_COMMAND_STATE_OK) {
-		if (reply->resp_text_key != NULL &&
-		    strcasecmp(reply->resp_text_key, "COPYUID") == 0)
-			imapc_save_copyuid(ctx->ctx, reply, &uid, &uid_count);
-		imapc_save_add_to_index(ctx->ctx, uid);
+		/* COPYUID is a UIDPLUS response code. Ignore it, since UIDPLUS
+		   isn't advertised or it's disabled by imapc_features. */
+		imapc_save_add_to_index(ctx->ctx, 0);
 		ctx->ret = 0;
 	} else if (reply->state == IMAPC_COMMAND_STATE_NO) {
 		imapc_copy_error_from_reply(ctx->ctx->mbox->storage,
@@ -663,7 +655,7 @@ static void imapc_copy_bulk_callback(const struct imapc_command_reply *reply,
 	struct imapc_copy_request *request = context;
 	struct imapc_save_context *ctx = request->sctx;
 	struct imapc_mailbox *mbox = ctx->src_mbox;
-	unsigned int uid, uid_count;
+	unsigned int uid_count;
 
 	i_assert(mbox != NULL);
 	i_assert(request == mbox->pending_copy_request);
@@ -678,10 +670,10 @@ static void imapc_copy_bulk_callback(const struct imapc_command_reply *reply,
 		   would free the save context and the copy request, and
 		   it would run the ioloop while it's already running. */
 		if (null_strcasecmp(reply->resp_text_key, "COPYUID") == 0)
-			(void)imapc_save_copyuid(ctx, reply, &uid, &uid_count);
+			(void)imapc_save_copyuid(ctx, reply, &uid_count);
 	} else if (reply->state == IMAPC_COMMAND_STATE_OK) {
 		if (null_strcasecmp(reply->resp_text_key, "COPYUID") == 0 &&
-		    imapc_save_copyuid(ctx, reply, &uid, &uid_count) &&
+		    imapc_save_copyuid(ctx, reply, &uid_count) &&
 		    uid_count != seq_range_count(&request->uids)) {
 			/* UID COPY silently skips UIDs that were expunged in
 			   the remote server before we saw the EXPUNGE.
