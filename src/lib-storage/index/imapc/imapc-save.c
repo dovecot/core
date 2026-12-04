@@ -416,7 +416,7 @@ static int imapc_save_rollback_wait(struct imapc_save_rollback_context *rctx)
 	return rctx->ret;
 }
 
-static void
+static int
 imapc_save_rollback_expunge_uids(struct imapc_save_rollback_context *rctx,
 				 struct imapc_client_mailbox *client_box,
 				 const char *uids)
@@ -425,11 +425,12 @@ imapc_save_rollback_expunge_uids(struct imapc_save_rollback_context *rctx,
 
 	cmd = imapc_save_rollback_cmd(rctx, client_box, "UID STORE");
 	imapc_command_sendf(cmd, "UID STORE %1s +FLAGS (\\Deleted)", uids);
-	(void)imapc_save_rollback_wait(rctx);
+	if (imapc_save_rollback_wait(rctx) < 0)
+		return -1;
 
 	cmd = imapc_save_rollback_cmd(rctx, client_box, "UID EXPUNGE");
 	imapc_command_sendf(cmd, "UID EXPUNGE %1s", uids);
-	(void)imapc_save_rollback_wait(rctx);
+	return imapc_save_rollback_wait(rctx);
 }
 
 static void
@@ -442,6 +443,7 @@ imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 	struct seq_range_iter iter;
 	unsigned int i = 0;
 	uint32_t uid;
+	int ret = 0;
 
 	if (!array_not_empty(&ctx->dest_saved_uids))
 		return;
@@ -451,7 +453,7 @@ imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 	seq_range_array_iter_init(&iter, &ctx->dest_saved_uids);
 
 	/* Iterate over all uids that must be rolled back */
-	while (seq_range_array_iter_nth(&iter, i++, &uid)) {
+	while (ret == 0 && seq_range_array_iter_nth(&iter, i++, &uid)) {
 		/* Try to add the to the seqset builder while respecting
 		   the maximum length of IMAPC_SERVER_CMDLINE_MAX_LEN. */
 		if (!seqset_builder_try_add(seqset_builder,
@@ -461,8 +463,8 @@ imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 			/* Maximum length is reached send the rollback
 			   and wait for it to be finished. */
 			seqset_builder_deinit(&seqset_builder);
-			imapc_save_rollback_expunge_uids(&rctx, client_box,
-							 str_c(uids_str));
+			ret = imapc_save_rollback_expunge_uids(&rctx, client_box,
+							       str_c(uids_str));
 
 			/* Truncate the uids_str and create a new
 			   seqset_builder for the next command */
@@ -474,9 +476,9 @@ imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 		}
 	}
 	seqset_builder_deinit(&seqset_builder);
-	if (str_len(uids_str) > 0) {
-		imapc_save_rollback_expunge_uids(&rctx, client_box,
-						 str_c(uids_str));
+	if (ret == 0 && str_len(uids_str) > 0) {
+		(void)imapc_save_rollback_expunge_uids(&rctx, client_box,
+						       str_c(uids_str));
 	}
 }
 
