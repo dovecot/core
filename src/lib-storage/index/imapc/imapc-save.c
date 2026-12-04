@@ -416,33 +416,10 @@ void imapc_transaction_save_commit_post(struct mail_save_context *_ctx,
 }
 
 static void
-imapc_expunge_construct_cmd_str(string_t *store_cmd,
-				string_t *expunge_cmd,
-				string_t *uids)
-{
-	str_append(store_cmd, "UID STORE ");
-	str_append_str(store_cmd, uids);
-	str_append(store_cmd, " +FLAGS (\\Deleted)");
-	str_append(expunge_cmd, "UID EXPUNGE ");
-	str_append_str(expunge_cmd, uids);
-	/* Clear already appended uids */
-	str_truncate(uids, 0);
-}
-
-static void
 imapc_expunge_send_cmd_str(struct imapc_save_context *ctx,
 			   string_t *uids)
 {
 	struct imapc_command *store_cmd, *expunge_cmd;
-
-	string_t *store_cmd_str, *expunge_cmd_str;
-	store_cmd_str = t_str_new(128);
-	expunge_cmd_str = t_str_new(128);
-
-	imapc_expunge_construct_cmd_str(store_cmd_str, expunge_cmd_str, uids);
-	/* Make sure line length is less than 8k */
-	i_assert(str_len(store_cmd_str) < IMAPC_SERVER_CMDLINE_MAX_LEN);
-	i_assert(str_len(expunge_cmd_str) < IMAPC_SERVER_CMDLINE_MAX_LEN);
 
 	store_cmd = imapc_client_mailbox_cmd(ctx->src_mbox->client_box,
 					     imapc_copy_rollback_store_callback,
@@ -451,8 +428,9 @@ imapc_expunge_send_cmd_str(struct imapc_save_context *ctx,
 					       imapc_copy_rollback_expunge_callback,
 					       ctx);
 	ctx->src_mbox->rollback_pending = TRUE;
-	imapc_command_send(store_cmd, str_c(store_cmd_str));
-	imapc_command_send(expunge_cmd, str_c(expunge_cmd_str));
+	imapc_command_sendf(store_cmd, "UID STORE %1s +FLAGS (\\Deleted)",
+			    str_c(uids));
+	imapc_command_sendf(expunge_cmd, "UID EXPUNGE %1s", str_c(uids));
 }
 
 static void
