@@ -718,8 +718,20 @@ mail_search_args_simplify_sub(struct mail_search_args *all_args, pool_t pool,
 					ctx.removals = TRUE;
 			}
 			if (mail_search_args_simplify_sub(all_args, pool, &args->value.subargs,
-							  args->type != SEARCH_OR))
+							  args->type != SEARCH_OR)) {
 				ctx.removals = TRUE;
+				/* The simplified subargs may now be redundant
+				   or have common args. Check them again now,
+				   and redo this arg if only one subarg is left
+				   so it gets flattened. Otherwise each nesting
+				   level would need its own rerun of the whole
+				   tree. */
+				if (args->type != SEARCH_INTHREAD &&
+				    mail_search_args_simplify_drop_and_extract(
+						all_args, pool, args) &&
+				    args->value.subargs->next == NULL)
+					continue;
+			}
 		}
 		if (args->type == SEARCH_SEQSET ||
 		    args->type == SEARCH_UIDSET) {
