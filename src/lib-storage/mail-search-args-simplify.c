@@ -642,6 +642,23 @@ mail_search_args_simplify_keep_only(struct mail_search_simplify_ctx *ctx,
 }
 
 static bool
+mail_search_args_simplify_drop_and_extract(struct mail_search_args *all_args,
+					   pool_t pool,
+					   struct mail_search_arg *arg)
+{
+	bool and_arg = arg->type == SEARCH_SUB;
+	bool changed = FALSE;
+
+	if (mail_search_args_simplify_drop_redundant_args(
+			all_args, &arg->value.subargs, and_arg))
+		changed = TRUE;
+	if (mail_search_args_simplify_extract_common(
+			all_args, &arg->value.subargs, pool, and_arg))
+		changed = TRUE;
+	return changed;
+}
+
+static bool
 mail_search_args_simplify_sub(struct mail_search_args *all_args, pool_t pool,
 			      struct mail_search_arg **argsp, bool parent_and)
 {
@@ -687,8 +704,6 @@ mail_search_args_simplify_sub(struct mail_search_args *all_args, pool_t pool,
 				 !args->match_not);
 
 			if (args->type != SEARCH_INTHREAD) {
-				bool and_arg = args->type == SEARCH_SUB;
-
 				/* Negated SUB/OR subargs must be converted
 				   before looking for redundant or common
 				   subargs. Otherwise NOT (p AND q) would be
@@ -698,9 +713,8 @@ mail_search_args_simplify_sub(struct mail_search_args *all_args, pool_t pool,
 					if (mail_search_arg_simplify_not_sub(sub))
 						ctx.removals = TRUE;
 				}
-				if (mail_search_args_simplify_drop_redundant_args(all_args, &args->value.subargs, and_arg))
-					ctx.removals = TRUE;
-				if (mail_search_args_simplify_extract_common(all_args, &args->value.subargs, pool, and_arg))
+				if (mail_search_args_simplify_drop_and_extract(
+						all_args, pool, args))
 					ctx.removals = TRUE;
 			}
 			if (mail_search_args_simplify_sub(all_args, pool, &args->value.subargs,
