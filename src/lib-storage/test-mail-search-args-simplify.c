@@ -182,6 +182,14 @@ static const struct {
 	{ "TEXT foo BODY foo", "TEXT foo BODY foo" },
 	{ "OR ( TEXT foo OR TEXT foo TEXT foo ) ( TEXT foo ( TEXT foo ) )", "TEXT foo" },
 
+	/* MODSEQ with a different flag or keyword name isn't a common arg */
+	{ "OR ( MODSEQ /flags/\\Seen all 5 BODY x ) ( MODSEQ /flags/\\Deleted all 5 BODY y )",
+	  "OR (MODSEQ /flags/\\Seen all 5 BODY x) (MODSEQ /flags/\\Deleted all 5 BODY y)" },
+	{ "OR ( MODSEQ /flags/k1 all 5 BODY x ) ( MODSEQ /flags/k2 all 5 BODY y )",
+	  "OR (MODSEQ /flags/k1 all 5 BODY x) (MODSEQ /flags/k2 all 5 BODY y)" },
+	{ "OR ( MODSEQ /flags/k1 all 5 BODY x ) ( MODSEQ /flags/k1 all 5 BODY y )",
+	  "OR BODY x BODY y MODSEQ /flags/k1 all 5" },
+
 	/* value="" tests */
 	{ "HEADER foo ", "HEADER FOO \"\"" },
 	{ "SUBJECT ", "SUBJECT \"\"" },

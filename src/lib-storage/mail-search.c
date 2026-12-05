@@ -713,7 +713,9 @@ bool mail_search_arg_one_equals(const struct mail_search_arg *arg1,
 		const struct mail_search_modseq *m2 = arg2->value.modseq;
 
 		return m1->modseq == m2->modseq &&
-			m1->type == m2->type;
+			m1->type == m2->type &&
+			arg1->value.flags == arg2->value.flags &&
+			null_strcmp(arg1->value.str, arg2->value.str) == 0;
 	}
 	case SEARCH_INTHREAD:
 		if (arg1->value.thread_type != arg2->value.thread_type)
