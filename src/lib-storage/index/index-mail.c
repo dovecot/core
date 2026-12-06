@@ -2479,7 +2479,7 @@ void index_mail_update_flags(struct mail *_mail, enum modify_type modify_type,
 			     enum mail_flags flags)
 {
 	struct mail_private *mail = (struct mail_private *)_mail;
-	enum mail_flags pvt_flags_mask, pvt_flags = 0;
+	enum mail_flags pvt_flags_mask = 0, pvt_flags = 0, remove_flags;
 	bool update_modseq = FALSE;
 
 	flags &= MAIL_FLAGS_NONRECENT | MAIL_INDEX_MAIL_FLAG_BACKEND;
@@ -2507,8 +2507,19 @@ void index_mail_update_flags(struct mail *_mail, enum modify_type modify_type,
 		/* add as part of the flag updates */
 		flags |= MAIL_INDEX_MAIL_FLAG_UPDATE_MODSEQ;
 	}
+	if (modify_type != MODIFY_REPLACE || pvt_flags_mask == 0) {
+		mail_index_update_flags(_mail->transaction->itrans, _mail->seq,
+					modify_type, flags);
+		return;
+	}
+	/* Replace only the shared flags. The private flags in the shared
+	   record belong to the mailbox owner and must stay untouched. */
+	remove_flags = MAIL_INDEX_FLAGS_MASK & ENUM_NEGATE(flags) &
+		ENUM_NEGATE(pvt_flags_mask);
 	mail_index_update_flags(_mail->transaction->itrans, _mail->seq,
-				modify_type, flags);
+				MODIFY_ADD, flags);
+	mail_index_update_flags(_mail->transaction->itrans, _mail->seq,
+				MODIFY_REMOVE, remove_flags);
 }
 
 void index_mail_update_keywords(struct mail *mail, enum modify_type modify_type,
