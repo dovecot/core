@@ -128,6 +128,15 @@ static void fuzz_imap_parser(const unsigned char *data, size_t size)
 	if (size < FUZZ_HEADER_SIZE)
 		return;
 
+	/* The test istream allocates a new copy of its whole buffer on each
+	   read, so with small chunks the total allocation grows
+	   quadratically with the input size, and ASAN keeps the freed
+	   buffers. The limit stays well above MAX_LINE_SIZE, so too long
+	   lines are still tested. More input only lengthens a single
+	   argument or a run of spaces, or comes after the parsed line. */
+	if (size > FUZZ_HEADER_SIZE + MAX_LINE_SIZE * 4)
+		return;
+
 	/* data[0] and the lowest bit of data[1] are the parser flags, the
 	   next bit of data[1] enables LITERAL- and the two bits above it
 	   select what the input is parsed as. data[2] is the size of the
