@@ -50,6 +50,12 @@ AC_DEFUN([DOVECOT_WANT_CASSANDRA], [
       ])
     ])
 
+    AC_CHECK_FUNC(cass_cluster_set_prepare_on_up_or_add_host, [
+      AC_DEFINE(HAVE_CASSANDRA_PREPARE_ON_UP, 1, [
+        Cassandra supports disabling prepare on host up or add
+      ])
+    ])
+
     AC_CHECK_FUNC(cass_cluster_set_exponential_reconnect, [
       AC_DEFINE(HAVE_CASSANDRA_RECONNECT_POLICY, 1, [
         Cassandra supports configuring reconnection policy

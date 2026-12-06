@@ -1647,6 +1647,21 @@ driver_cassandra_init_cluster(struct cassandra_db *db, const char **error_r)
 	}
 	cass_cluster_set_connection_idle_timeout(db->cluster,
 						 set->idle_timeout_secs);
+#ifdef HAVE_CASSANDRA_PREPARE_ON_UP
+	/* Workaround for cpp-driver bug CPP-953: freeing the session can crash
+	   while the driver is still preparing statements on a host that came
+	   up or was added. With it disabled, a statement missing on such a
+	   host is prepared on its first execution there, after an UNPREPARED
+	   reply. */
+	c_err = cass_cluster_set_prepare_on_up_or_add_host(db->cluster,
+							   cass_false);
+	if (c_err != CASS_OK) {
+		*error_r = t_strdup_printf(
+			"Failed to disable cassandra prepare on host up: %s",
+			cass_error_desc(c_err));
+		return -1;
+	}
+#endif
 	cass_cluster_set_tcp_keepalive(db->cluster,
 		set->tcp_keepalive_secs > 0 ? cass_true : cass_false,
 		set->tcp_keepalive_secs);
