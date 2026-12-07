@@ -394,12 +394,32 @@ static int log_connection_handshake(struct log_connection *log)
 	return 0;
 }
 
+static void log_connection_read_lines(struct log_connection *log, ssize_t ret)
+{
+	struct timeval now = ioloop_timeval;
+	struct tm tm = *localtime(&now.tv_sec);
+	const char *line;
+
+	if (ret != -2) {
+		while ((line = i_stream_next_line(log->input)) != NULL) T_BEGIN {
+			log_it(log, line, &now, &tm, FALSE);
+		} T_END;
+	} else T_BEGIN {
+		/* LF not found, but buffer is full. Just log what we
+		   have for now. */
+		size_t size;
+		const unsigned char *data =
+			i_stream_get_data(log->input, &size);
+		line = t_strndup(data, size);
+		log_it(log, line, &now, &tm, TRUE);
+		i_stream_skip(log->input, size);
+	} T_END;
+}
+
 static void log_connection_input(struct log_connection *log)
 {
-	const char *line;
 	ssize_t ret;
-	struct timeval now, start_timeval;
-	struct tm tm;
+	struct timeval start_timeval;
 	bool too_much = FALSE;
 
 	if (!log->handshaked) {
@@ -416,23 +436,7 @@ static void log_connection_input(struct log_connection *log)
 	start_timeval = ioloop_timeval;
 	while ((ret = i_stream_read(log->input)) > 0 || ret == -2) {
 		/* get new timestamps for every read() */
-		now = ioloop_timeval;
-		tm = *localtime(&now.tv_sec);
-
-		if (ret != -2) {
-			while ((line = i_stream_next_line(log->input)) != NULL) T_BEGIN {
-				log_it(log, line, &now, &tm, FALSE);
-			} T_END;
-		} else T_BEGIN {
-			/* LF not found, but buffer is full. Just log what we
-			   have for now. */
-			size_t size;
-			const unsigned char *data =
-				i_stream_get_data(log->input, &size);
-			line = t_strndup(data, size);
-			log_it(log, line, &now, &tm, TRUE);
-			i_stream_skip(log->input, size);
-		} T_END;
+		log_connection_read_lines(log, ret);
 		io_loop_time_refresh();
 		if (timeval_diff_msecs(&ioloop_timeval, &start_timeval) > MAX_MSECS_PER_CONNECTION) {
 			too_much = TRUE;
