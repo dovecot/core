@@ -15,8 +15,13 @@
 
 #include <stdio.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 
 #define MAX_MSECS_PER_CONNECTION 100
+
+/* Typical pipe capacity. Used when the number of bytes queued in a pipe
+   can't be queried. */
+#define LOG_PIPE_FALLBACK_SIZE 65536
 
 /* Log a warning after 1 secs when we've been all the time busy writing the
    log connection. */
@@ -53,6 +58,7 @@ struct log_connection {
 	HASH_TABLE(void *, struct log_client *) clients;
 
 	unsigned int pending_count;
+	unsigned int drained_master_seq;
 
 	bool master:1;
 	bool handshaked:1;
@@ -62,9 +68,11 @@ static struct log_connection *log_connections = NULL;
 static ARRAY(struct log_connection *) logs_by_fd;
 static unsigned int global_pending_count;
 static struct log_connection *last_pending_log;
+static unsigned int master_read_seq;
 
 static void
 log_connection_destroy(struct log_connection *log, bool shutting_down);
+static void log_connection_read_lines(struct log_connection *log, ssize_t ret);
 
 static void log_refresh_proctitle(void)
 {
@@ -166,16 +174,23 @@ client_log_ctx(struct log_connection *log,
 
 static void
 client_log_fatal(struct log_connection *log, struct log_client *client,
-		 const char *line, const struct timeval *log_time,
-		 const struct tm *tm)
+		 const char *line)
 {
 	struct failure_context failure_ctx;
 	const char *prefix = log->default_prefix;
+	struct timeval log_time;
+	struct tm tm;
+
+	/* Take the time only now, after the drain, so the fatal lines aren't
+	   stamped earlier than the lines logged by it. */
+	io_loop_time_refresh();
+	log_time = ioloop_timeval;
+	tm = *localtime(&log_time.tv_sec);
 
 	i_zero(&failure_ctx);
 	failure_ctx.type = LOG_TYPE_FATAL;
-	failure_ctx.timestamp = tm;
-	failure_ctx.timestamp_usecs = log_time->tv_usec;
+	failure_ctx.timestamp = &tm;
+	failure_ctx.timestamp_usecs = log_time.tv_usec;
 
 	if (client != NULL) {
 		if (client->prefix != NULL)
@@ -185,13 +200,52 @@ client_log_fatal(struct log_connection *log, struct log_client *client,
 					       line, net_ip2addr(&client->ip));
 		}
 	}
-	client_log_ctx(log, &failure_ctx, log_time, prefix,
+	client_log_ctx(log, &failure_ctx, &log_time, prefix,
 		       t_strconcat("master: ", line, NULL));
 }
 
+static void log_connection_drain(struct log_connection *log)
+{
+	int avail;
+	ssize_t ret;
+
+	if (!log->handshaked || log->master)
+		return;
+	/* All processes named in one master read exited before master wrote
+	   it, so one drain per read gets all of their lines. */
+	if (log->drained_master_seq == master_read_seq)
+		return;
+	log->drained_master_seq = master_read_seq;
+
+	/* Handle the complete lines that are already in the istream buffer,
+	   e.g. lines that arrived in the same read as the handshake. */
+	if (i_stream_get_data_size(log->input) > 0) {
+		io_loop_time_refresh();
+		log_connection_read_lines(log, 0);
+	}
+#ifdef FIONREAD
+	if (ioctl(log->fd, FIONREAD, &avail) < 0)
+		avail = LOG_PIPE_FALLBACK_SIZE;
+#else
+	avail = LOG_PIPE_FALLBACK_SIZE;
+#endif
+	/* Read at most what is queued in the pipe now. Other processes may
+	   keep writing, so don't read until EAGAIN. EOF and errors are left
+	   for log_connection_input() to handle, since it can destroy the
+	   connection. */
+	while (avail > 0) {
+		ret = i_stream_read(log->input);
+		if (ret == -1 || ret == 0)
+			break;
+		if (ret > 0)
+			avail -= ret;
+		io_loop_time_refresh();
+		log_connection_read_lines(log, ret);
+	}
+}
+
 static void
-log_parse_master_line(const char *line, const struct timeval *log_time,
-		      const struct tm *tm, struct event *event)
+log_parse_master_line(const char *line, struct event *event)
 {
 	struct log_connection *const *logs, *log;
 	struct log_client *client;
@@ -226,6 +280,10 @@ log_parse_master_line(const char *line, const struct timeval *log_time,
 		return;
 	}
 	log = logs[service_fd];
+	/* The process has already written everything it is going to, so log
+	   what is still unread in the service's pipe before BYE drops the
+	   client's prefix or FATAL looks at what the client has logged. */
+	log_connection_drain(log);
 	client = hash_table_lookup(log->clients, POINTER_CAST(pid));
 
 	if (strcmp(cmd, "BYE") == 0) {
@@ -236,12 +294,12 @@ log_parse_master_line(const char *line, const struct timeval *log_time,
 		}
 		log_client_free(log, client, pid);
 	} else if (str_begins(cmd, "FATAL ", &args)) {
-		client_log_fatal(log, client, args, log_time, tm);
+		client_log_fatal(log, client, args);
 	} else if (str_begins(cmd, "DEFAULT-FATAL ", &args)) {
 		/* If the client has logged a fatal/panic, don't log this
 		   message. */
 		if (client == NULL || !client->fatal_logged)
-			client_log_fatal(log, client, args, log_time, tm);
+			client_log_fatal(log, client, args);
 	} else {
 		e_error(log->event,
 			"Received unknown command from master: %s", cmd);
@@ -271,7 +329,7 @@ log_it(struct log_connection *log, const char *line,
 			e_error(log->event,
 				"Received partial line from master: %s", line);
 		}
-		log_parse_master_line(line, log_time, tm, log->event);
+		log_parse_master_line(line, log->event);
 		return;
 	}
 
@@ -435,6 +493,8 @@ static void log_connection_input(struct log_connection *log)
 	io_loop_time_refresh();
 	start_timeval = ioloop_timeval;
 	while ((ret = i_stream_read(log->input)) > 0 || ret == -2) {
+		if (log->master)
+			master_read_seq++;
 		/* get new timestamps for every read() */
 		log_connection_read_lines(log, ret);
 		io_loop_time_refresh();
