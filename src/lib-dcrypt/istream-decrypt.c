@@ -233,8 +233,11 @@ i_stream_decrypt_read_header_v1(struct decrypt_istream *stream,
 		ec = -1;
 	}
 	dcrypt_ctx_sym_destroy(&dctx);
+	/* the key encryption key is no longer needed */
+	safe_memset(hres, 0, sizeof(hres));
 
 	if (ec != 0) {
+		buffer_clear_safe(key);
 		io_stream_set_error(&stream->istream.iostream,
 				    "Key decryption error: %s", error);
 		return -1;
@@ -246,12 +249,14 @@ i_stream_decrypt_read_header_v1(struct decrypt_istream *stream,
 	hash->result(hctx, hres);
 
 	if (key_digest_size != sizeof(hres)) {
+		buffer_clear_safe(key);
 		io_stream_set_error(&stream->istream.iostream,
 				    "Key decryption error: "
 				    "invalid digest length");
 		return -1;
 	}
-	if (memcmp(hres, key_digest_pos, sizeof(hres)) != 0) {
+	if (!mem_equals_timing_safe(hres, key_digest_pos, sizeof(hres))) {
+		buffer_clear_safe(key);
 		io_stream_set_error(&stream->istream.iostream,
 				    "Key decryption error: "
 				    "decrypted key is invalid");
@@ -261,6 +266,7 @@ i_stream_decrypt_read_header_v1(struct decrypt_istream *stream,
 	/* prime context with key */
 	if (!dcrypt_ctx_sym_create("aes-256-ctr", DCRYPT_MODE_DECRYPT,
 				   &stream->ctx_sym, &error)) {
+		buffer_clear_safe(key);
 		io_stream_set_error(&stream->istream.iostream,
 				    "Decryption context create error: %s",
 				    error);
@@ -462,7 +468,7 @@ i_stream_decrypt_key(struct decrypt_istream *stream, const char *malg,
 		struct dcrypt_context_symmetric *dctx;
 		if (!dcrypt_ctx_sym_create(calg, DCRYPT_MODE_DECRYPT,
 					    &dctx, &error)) {
-			buffer_clear_safe(temp_key);
+			buffer_clear_safe(secret);
 			io_stream_set_error(&stream->istream.iostream,
 					    "Key decryption error: %s", error);
 			return -1;
@@ -537,7 +543,10 @@ i_stream_decrypt_key(struct decrypt_istream *stream, const char *malg,
 		}
 
 		dcrypt_ctx_sym_destroy(&dctx);
-		if (ec != 0) return ec;
+		if (ec != 0) {
+			buffer_clear_safe(key);
+			return ec;
+		}
 	} else {
 		io_stream_set_error(&stream->istream.iostream,
 				    "Decryption error: "
@@ -571,7 +580,7 @@ i_stream_decrypt_key(struct decrypt_istream *stream, const char *malg,
 
 	/* do the comparison */
 	if (ekhash_len != sizeof(hres) ||
-	    memcmp(ekhash, hres, sizeof(hres)) != 0) {
+	    !mem_equals_timing_safe(ekhash, hres, sizeof(hres))) {
 		buffer_clear_safe(key);
 		io_stream_set_error(&stream->istream.iostream,
 				    "Decryption error: "
@@ -974,7 +983,9 @@ i_stream_decrypt_read(struct istream_private *stream)
 					stream->istream.stream_errno = EIO;
 					return -1;
 				}
-				if (memcmp(digest, data + decrypt_size, maclen) != 0) {
+				if (!mem_equals_timing_safe(digest,
+							    data + decrypt_size,
+							    maclen)) {
 					io_stream_set_error(&stream->iostream,
 						"Cannot verify MAC: mismatch");
 					stream->istream.stream_errno = EIO;
