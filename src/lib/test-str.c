@@ -236,6 +236,43 @@ static void test_str_truncate_utf8(void)
 	test_end();
 }
 
+static void test_str_replace(void)
+{
+	/* macro keeps the embedded NUL bytes and the length in sync */
+#define E(s) s, sizeof(s)-1
+	static const struct {
+		const char *input;
+		size_t input_len;
+		char from;
+		char to;
+		const char *output;
+	} tests[] = {
+		{ E("a\0b"), '\0', ' ', "a b" },
+		{ E("a\0b\0\0c"), '\0', ' ', "a b  c" },
+		{ E("no nuls here"), '\0', ' ', "no nuls here" },
+		{ E(""), '\0', ' ', "" },
+		{ E("\0\0\0"), '\0', 'x', "xxx" },
+		{ E("ab\0"), '\0', ' ', "ab " },
+		{ E("abc"), 'b', 'X', "aXc" },
+		{ E("aAbA"), 'a', 'b', "bAbA" },
+	};
+	string_t *str = t_str_new(64);
+	unsigned int i;
+
+	test_begin("str_replace");
+	for (i = 0; i < N_ELEMENTS(tests); i++) {
+		str_truncate(str, 0);
+		str_append_data(str, tests[i].input, tests[i].input_len);
+		str_replace(str, tests[i].from, tests[i].to);
+		test_assert_idx(str_len(str) == strlen(tests[i].output) &&
+			memcmp(str_data(str), tests[i].output,
+				str_len(str)) == 0, i);
+	}
+	str_free(&str);
+	test_end();
+#undef E
+}
+
 void test_str(void)
 {
 	test_str_append();
@@ -246,4 +283,5 @@ void test_str(void)
 	test_str_append_ctrl_escaped();
 	test_str_truncate();
 	test_str_truncate_utf8();
+	test_str_replace();
 }

@@ -84,7 +84,7 @@ static inline void str_delete(string_t *str, size_t pos, size_t len)
 	buffer_delete(str, pos, len);
 }
 
-static inline void str_replace(string_t *str, size_t pos, size_t len,
+static inline void str_replace_data(string_t *str, size_t pos, size_t len,
 			       const char *cstr)
 {
 	buffer_replace(str, pos, len, cstr, strlen(cstr));
@@ -113,5 +113,8 @@ static inline void str_clear_safe(string_t *str)
    the string will end up being up to a few bytes smaller than len. If it's
    already smaller to begin with, do nothing. */
 void str_truncate_utf8(string_t *str, size_t len);
+
+/* Replace all from->to chars in the string. */
+void str_replace(string_t *str, char from, char to);
 
 #endif
