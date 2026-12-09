@@ -554,10 +554,12 @@ void imapc_transaction_save_rollback(struct mail_save_context *_ctx)
 
 static bool imapc_save_copyuid(struct imapc_save_context *ctx,
 			       const struct imapc_command_reply *reply,
+			       unsigned int requested_count,
 			       unsigned int *uid_count_r)
 {
 	ARRAY_TYPE(seq_range) dest_uidset, source_uidset;
 	const char *const *args;
+	unsigned int count;
 	uint32_t uid_validity;
 
 	*uid_count_r = 0;
@@ -569,10 +571,6 @@ static bool imapc_save_copyuid(struct imapc_save_context *ctx,
 
 	if (str_to_uint32(args[0], &uid_validity) < 0)
 		return FALSE;
-	if (ctx->dest_uid_validity == 0)
-		ctx->dest_uid_validity = uid_validity;
-	else if (ctx->dest_uid_validity != uid_validity)
-		return FALSE;
 
 	t_array_init(&source_uidset, 8);
 	t_array_init(&dest_uidset, 8);
@@ -582,11 +580,22 @@ static bool imapc_save_copyuid(struct imapc_save_context *ctx,
 	if (imap_seq_set_nostar_parse(args[2], &dest_uidset) < 0)
 		return FALSE;
 
+	/* Don't let the server make the rollback expunge more mails than
+	   were requested to be copied. */
+	count = seq_range_count(&dest_uidset);
+	if (count > requested_count)
+		return FALSE;
+
+	if (ctx->dest_uid_validity == 0)
+		ctx->dest_uid_validity = uid_validity;
+	else if (ctx->dest_uid_validity != uid_validity)
+		return FALSE;
+
 	if (!array_is_created(&ctx->dest_saved_uids))
 		i_array_init(&ctx->dest_saved_uids, 8);
 
 	seq_range_array_merge(&ctx->dest_saved_uids, &dest_uidset);
-	*uid_count_r = seq_range_count(&dest_uidset);
+	*uid_count_r = count;
 	return TRUE;
 }
 
@@ -653,6 +662,7 @@ static void imapc_copy_bulk_callback(const struct imapc_command_reply *reply,
 	struct imapc_copy_request *request = context;
 	struct imapc_save_context *ctx = request->sctx;
 	struct imapc_mailbox *mbox = ctx->src_mbox;
+	unsigned int requested_count = seq_range_count(&request->uids);
 	unsigned int uid_count;
 
 	i_assert(mbox != NULL);
@@ -670,12 +680,15 @@ static void imapc_copy_bulk_callback(const struct imapc_command_reply *reply,
 		   request, and it would run the ioloop while it's already
 		   running. */
 		if (reply->state == IMAPC_COMMAND_STATE_OK &&
-		    null_strcasecmp(reply->resp_text_key, "COPYUID") == 0)
-			(void)imapc_save_copyuid(ctx, reply, &uid_count);
+		    null_strcasecmp(reply->resp_text_key, "COPYUID") == 0) {
+			(void)imapc_save_copyuid(ctx, reply, requested_count,
+						 &uid_count);
+		}
 	} else if (reply->state == IMAPC_COMMAND_STATE_OK) {
 		if (null_strcasecmp(reply->resp_text_key, "COPYUID") == 0 &&
-		    imapc_save_copyuid(ctx, reply, &uid_count) &&
-		    uid_count != seq_range_count(&request->uids)) {
+		    imapc_save_copyuid(ctx, reply, requested_count,
+				       &uid_count) &&
+		    uid_count != requested_count) {
 			/* UID COPY silently skips UIDs that were expunged in
 			   the remote server before we saw the EXPUNGE.
 			   imapc_mail_copy_bulk_flush() should normally
