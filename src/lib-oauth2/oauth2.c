@@ -17,6 +17,13 @@
 int oauth2_json_tree_build(const buffer_t *json, struct json_tree **jtree_r,
 			   const char **error_r)
 {
+	/* The flags must stay 0. oauth2-jwt.c reads nodes with
+	   json_tree_node_as_str() and json_node_as_str(), which panic on DATA
+	   content (STRINGS_ALLOW_NUL, STRINGS_AS_DATA). get_time_field() needs
+	   INTEGER content for numbers, so NUMBERS_AS_STRING would reject every
+	   numeric exp, nbf and iat. The tree must not be read with
+	   json_istream_read_tree_lazy_strings() either: STREAM content panics
+	   in as_str() too. */
 	return json_tree_read_buffer(json, 0, jtree_r, error_r);
 }
 
