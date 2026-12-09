@@ -761,7 +761,7 @@ static void imapc_mail_copy_bulk_flush(struct imapc_mailbox *mbox)
 
 	imapc_command_send(cmd, str_c(mbox->pending_copy_cmd));
 
-	imapc_copy_bulk_ctx_deinit(mbox->pending_copy_request->sctx);
+	imapc_copy_bulk_ctx_deinit(ctx);
 }
 
 static bool
