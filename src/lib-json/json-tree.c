@@ -588,7 +588,8 @@ json_tree_node_get_member(const struct json_tree_node *jtnode,
 {
 	struct json_tree_node *child;
 
-	i_assert(json_node_is_object(&jtnode->node));
+	if (!json_node_is_object(&jtnode->node))
+		return NULL;
 	i_assert(jtnode->node.value.content_type == JSON_CONTENT_TYPE_LIST);
 
 	if (jtnode->node.value.content.list == NULL)

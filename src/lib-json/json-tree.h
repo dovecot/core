@@ -119,6 +119,8 @@ json_tree_node_get_nth_child(const struct json_tree_node *jtnode, unsigned int n
 unsigned int
 json_tree_node_get_child_count(const struct json_tree_node *jtnode) ATTR_PURE;
 
+/* Returns NULL if jtnode is not an object (rather than panicking), or if no
+   member named 'name' exists. */
 struct json_tree_node *
 json_tree_node_get_member(const struct json_tree_node *jtnode,
 			  const char *name) ATTR_PURE;

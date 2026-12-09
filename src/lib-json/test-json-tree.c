@@ -1139,6 +1139,73 @@ test_json_tree_node_add_string_stream_nonseekable_fatal(unsigned int stage)
 	return FATAL_TEST_FINISHED;
 }
 
+/* json_tree_node_get_member() returns NULL for a node that is not an object. */
+static void test_json_tree_node_get_member_non_object(void)
+{
+	struct json_tree *jtree;
+	struct json_tree_node *root;
+
+	test_begin("json tree node get_member - non-object node");
+
+	/* string root (root substitution) */
+	jtree = json_tree_create();
+	json_tree_node_add_string(json_tree_get_root(jtree), NULL, "frop");
+	test_assert(json_tree_node_get_member(json_tree_get_root(jtree),
+					      "x") == NULL);
+	json_tree_unref(&jtree);
+
+	/* number root */
+	jtree = json_tree_create();
+	json_tree_node_add_number_int(json_tree_get_root(jtree), NULL, 1);
+	test_assert(json_tree_node_get_member(json_tree_get_root(jtree),
+					      "x") == NULL);
+	json_tree_unref(&jtree);
+
+	/* array root */
+	jtree = json_tree_create_array(&root);
+	json_tree_node_add_number_int(root, NULL, 1);
+	test_assert(json_tree_node_get_member(root, "x") == NULL);
+	json_tree_unref(&jtree);
+
+	/* null root */
+	jtree = json_tree_create();
+	json_tree_node_add_null(json_tree_get_root(jtree), NULL);
+	test_assert(json_tree_node_get_member(json_tree_get_root(jtree),
+					      "x") == NULL);
+	json_tree_unref(&jtree);
+
+	/* never-populated tree root: type is JSON_TYPE_NONE, also not an
+	   object */
+	jtree = json_tree_create();
+	test_assert(json_tree_node_get_member(json_tree_get_root(jtree),
+					      "x") == NULL);
+	json_tree_unref(&jtree);
+
+	test_end();
+}
+
+/* A parsed "{}" root is an object with no members: get_member() gives NULL. */
+static void test_json_tree_node_get_member_parsed_empty_object(void)
+{
+	struct json_tree *jtree;
+	struct json_tree_node *root;
+	const char *error = NULL;
+
+	test_begin("json tree node get_member - parsed empty object");
+	test_assert(json_tree_read_cstr("{}", 0, &jtree, &error) == 0);
+	if (jtree == NULL) {
+		test_end();
+		return;
+	}
+	root = json_tree_get_root(jtree);
+	test_assert(json_tree_node_is_object(root));
+	test_assert(json_tree_node_get(root)->value.content_type ==
+		    JSON_CONTENT_TYPE_LIST);
+	test_assert(json_tree_node_get_member(root, "x") == NULL);
+	json_tree_unref(&jtree);
+	test_end();
+}
+
 int main(int argc, char *argv[])
 {
 	int c;
@@ -1149,6 +1216,8 @@ int main(int argc, char *argv[])
 		test_json_tree_node_inspect,
 		test_json_tree_node_value,
 		test_json_tree_walker_from_node,
+		test_json_tree_node_get_member_non_object,
+		test_json_tree_node_get_member_parsed_empty_object,
 		test_json_tree_walker,
 		NULL
 	};
