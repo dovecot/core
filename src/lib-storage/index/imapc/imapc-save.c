@@ -447,7 +447,7 @@ imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 	struct seqset_builder *seqset_builder;
 	struct seq_range_iter iter;
 	unsigned int i = 0;
-	uint32_t uid;
+	uint32_t uid, uid_validity = 0;
 	int ret;
 
 	if (!array_not_empty(&ctx->dest_saved_uids))
@@ -463,7 +463,23 @@ imapc_rollback_send_expunge(struct imapc_save_context *ctx)
 	imapc_command_set_flags(cmd, IMAPC_COMMAND_FLAG_SELECT);
 	imapc_command_sendf(cmd, "SELECT %s",
 			    imapc_mailbox_get_remote_name(ctx->mbox));
+	ctx->mbox->storage->cur_select_uid_validity = &uid_validity;
 	ret = imapc_save_rollback_wait(&rctx);
+	ctx->mbox->storage->cur_select_uid_validity = NULL;
+	if (ret == 0 && uid_validity == 0) {
+		e_error(ctx->mbox->box.event,
+			"imapc: Not rolling back saved mails: "
+			"SELECT didn't return UIDVALIDITY");
+		ret = -1;
+	} else if (ret == 0 && uid_validity != ctx->dest_uid_validity) {
+		/* The mailbox was deleted and recreated, so the saved UIDs
+		   are now different mails. */
+		e_error(ctx->mbox->box.event,
+			"imapc: Not rolling back saved mails: "
+			"UIDVALIDITY changed from %u to %u",
+			ctx->dest_uid_validity, uid_validity);
+		ret = -1;
+	}
 
 	uids_str = t_str_new(128);
 	seqset_builder = seqset_builder_init(uids_str);

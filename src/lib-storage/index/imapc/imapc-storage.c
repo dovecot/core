@@ -80,6 +80,9 @@ static void imapc_untagged_inprogress(const struct imapc_untagged_reply *reply,
 				      struct imapc_storage_client *client);
 static void imapc_untagged_respcodes(const struct imapc_untagged_reply *reply,
 				     struct imapc_storage_client *client);
+static void
+imapc_untagged_select_uidvalidity(const struct imapc_untagged_reply *reply,
+				  struct imapc_storage_client *client);
 static int imapc_mailbox_run_status(struct mailbox *box,
 				    enum mailbox_status_items items,
 				    struct mailbox_status *status_r);
@@ -475,6 +478,8 @@ imapc_storage_create(struct mail_storage *_storage,
 					       imapc_untagged_inprogress);
 	imapc_storage_client_register_untagged(storage->client, "OK",
 					       imapc_untagged_respcodes);
+	imapc_storage_client_register_untagged(storage->client, "OK",
+					       imapc_untagged_select_uidvalidity);
 	imapc_storage_client_register_untagged(storage->client, "NO",
 					       imapc_untagged_respcodes);
 	imapc_storage_client_register_untagged(storage->client, "BAD",
@@ -1092,6 +1097,25 @@ static void imapc_untagged_inprogress(const struct imapc_untagged_reply *reply,
 	struct mail_storage_progress_details dtl;
 	imapc_parse_inprogress(reply, client, &dtl);
 	storage->callbacks.notify_progress(box, &dtl, storage->callback_context);
+}
+
+static void
+imapc_untagged_select_uidvalidity(const struct imapc_untagged_reply *reply,
+				  struct imapc_storage_client *client)
+{
+	struct imapc_storage *storage = client->_storage;
+	uint32_t uid_validity;
+
+	/* A reply with a box context belongs to a mailbox that has its own
+	   UIDVALIDITY handling. */
+	if (storage->cur_select_uid_validity == NULL ||
+	    reply->untagged_box_context != NULL ||
+	    reply->resp_text_key == NULL || reply->resp_text_value == NULL ||
+	    strcasecmp(reply->resp_text_key, "UIDVALIDITY") != 0)
+		return;
+
+	if (str_to_uint32(reply->resp_text_value, &uid_validity) == 0)
+		*storage->cur_select_uid_validity = uid_validity;
 }
 
 static bool response_code_forward_alert(const struct imapc_storage_client *client) {

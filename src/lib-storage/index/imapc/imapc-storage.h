@@ -90,6 +90,9 @@ struct imapc_storage {
 	struct imapc_mailbox *cur_status_box;
 	struct mailbox_status *cur_status;
 	struct imapc_storage_attribute_context *cur_attribute_context;
+	/* Set while a temporary mailbox is being selected to get the
+	   UIDVALIDITY of the SELECT reply. */
+	uint32_t *cur_select_uid_validity;
 	unsigned int reopen_count;
 
 	ARRAY(struct imapc_namespace) remote_namespaces;
