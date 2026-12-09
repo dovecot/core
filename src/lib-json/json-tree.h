@@ -140,6 +140,15 @@ json_tree_node_get_str(const struct json_tree_node *jtnode)
 	return json_node_get_str(json_tree_node_get(jtnode));
 }
 
+/* Like json_tree_node_get_str(), but returns FALSE instead of panicking.
+   See json_node_try_get_str(). */
+static inline bool
+json_tree_node_try_get_str(const struct json_tree_node *jtnode,
+			   const char **str_r)
+{
+	return json_node_try_get_str(json_tree_node_get(jtnode), str_r);
+}
+
 /* Return a new istream yielding the decoded string bytes for this node via
    *stream_r.  Works for STRING, DATA and STREAM content types; the returned
    stream is independent of the source tree and safe to retain even after

@@ -1206,6 +1206,163 @@ static void test_json_tree_node_get_member_parsed_empty_object(void)
 	test_end();
 }
 
+/* singular types: same values as json_tree_node_get_str() returns,
+   but through the non-panicking bool-returning API */
+static void test_json_tree_node_try_get_str_singular_types(void)
+{
+	struct json_tree *jtree;
+	struct json_tree_node *root, *jtnode;
+	const char *str;
+
+	test_begin("json tree node try_get_str - singular types");
+	jtree = json_tree_create_object(&root);
+
+	jtnode = json_tree_node_add_string(root, "s", "friep");
+	str = NULL;
+	test_assert(json_tree_node_try_get_str(jtnode, &str));
+	test_assert_strcmp(str, "friep");
+
+	jtnode = json_tree_node_add_number_str(root, "n", "1.0e+23");
+	str = NULL;
+	test_assert(json_tree_node_try_get_str(jtnode, &str));
+	test_assert_strcmp(str, "1.0e+23");
+
+	jtnode = json_tree_node_add_true(root, "t");
+	str = NULL;
+	test_assert(json_tree_node_try_get_str(jtnode, &str));
+	test_assert_strcmp(str, "true");
+
+	jtnode = json_tree_node_add_false(root, "f");
+	str = NULL;
+	test_assert(json_tree_node_try_get_str(jtnode, &str));
+	test_assert_strcmp(str, "false");
+
+	jtnode = json_tree_node_add_null(root, "z");
+	str = NULL;
+	test_assert(json_tree_node_try_get_str(jtnode, &str));
+	test_assert_strcmp(str, "null");
+
+	jtnode = json_tree_node_add_text(root, "x", "[1,2,3]");
+	str = NULL;
+	test_assert(json_tree_node_try_get_str(jtnode, &str));
+	test_assert_strcmp(str, "[1,2,3]");
+
+	json_tree_unref(&jtree);
+	test_end();
+}
+
+/* A parsed number or DATA string has no plain C string: FALSE, not a panic. */
+static void test_json_tree_node_try_get_str_non_string_content(void)
+{
+	static const unsigned char data[] = "AA\0BB";
+	struct json_tree *jtree, *subtree;
+	struct json_tree_node *root, *jtnode, *n;
+	const char *str, *error = NULL;
+	intmax_t num_val = 0;
+
+	test_begin("json tree node try_get_str - non-STRING content");
+
+	/* parsed number: INTEGER content, not STRING */
+	test_assert(json_tree_read_cstr("{\"n\":42}", 0, &jtree,
+					&error) == 0);
+	if (jtree == NULL) {
+		test_end();
+		return;
+	}
+	n = json_tree_node_get_member(json_tree_get_root(jtree), "n");
+	test_assert(n != NULL);
+	str = "unchanged";
+	test_assert(!json_tree_node_try_get_str(n, &str));
+	test_assert_strcmp(str, "unchanged");
+	/* the number accessors still work on it - only the string
+	   accessors don't */
+	test_assert_cmp(json_tree_node_get_intmax(n, &num_val), ==, 0);
+	test_assert_cmp(num_val, ==, 42);
+	json_tree_unref(&jtree);
+
+	/* DATA content: a string containing an embedded NUL is
+	   JSON_TYPE_STRING with JSON_CONTENT_TYPE_DATA, not
+	   JSON_CONTENT_TYPE_STRING */
+	jtree = json_tree_create_object(&root);
+	jtnode = json_tree_node_add_data(root, "d", data, sizeof(data) - 1);
+	str = "unchanged";
+	test_assert(!json_tree_node_try_get_str(jtnode, &str));
+	test_assert_strcmp(str, "unchanged");
+	json_tree_unref(&jtree);
+
+	/* TREE content: a sub-tree added via json_tree_node_add_subtree()
+	   is JSON_TYPE_TEXT with JSON_CONTENT_TYPE_TREE, not STRING */
+	jtree = json_tree_create_object(&root);
+	subtree = json_tree_create();
+	json_tree_node_add_number_int(json_tree_get_root(subtree), NULL, 1);
+	jtnode = json_tree_node_add_subtree(root, "st", subtree);
+	json_tree_unref(&subtree);
+	str = "unchanged";
+	test_assert(!json_tree_node_try_get_str(jtnode, &str));
+	test_assert_strcmp(str, "unchanged");
+	json_tree_unref(&jtree);
+
+	test_end();
+}
+
+/* container types: FALSE instead of json_tree_node_get_str()'s panic,
+   *str_r left untouched */
+static void test_json_tree_node_try_get_str_container_types(void)
+{
+	struct json_tree *jtree;
+	struct json_tree_node *root, *jtnode;
+	const char *str;
+
+	test_begin("json tree node try_get_str - container types");
+	jtree = json_tree_create_object(&root);
+
+	jtnode = json_tree_node_add_object(root, "o");
+	str = "unchanged";
+	test_assert(!json_tree_node_try_get_str(jtnode, &str));
+	test_assert_strcmp(str, "unchanged");
+
+	jtnode = json_tree_node_add_array(root, "a");
+	str = "unchanged";
+	test_assert(!json_tree_node_try_get_str(jtnode, &str));
+	test_assert_strcmp(str, "unchanged");
+
+	json_tree_unref(&jtree);
+	test_end();
+}
+
+/* json_node_try_get_str() directly, without a tree */
+static void test_json_node_try_get_str(void)
+{
+	struct json_node jnode;
+	const char *str;
+
+	test_begin("json node try_get_str");
+
+	i_zero(&jnode);
+	jnode.type = JSON_TYPE_STRING;
+	jnode.value.content_type = JSON_CONTENT_TYPE_STRING;
+	jnode.value.content.str = "frop";
+	str = NULL;
+	test_assert(json_node_try_get_str(&jnode, &str));
+	test_assert_strcmp(str, "frop");
+
+	i_zero(&jnode);
+	jnode.type = JSON_TYPE_OBJECT;
+	jnode.value.content_type = JSON_CONTENT_TYPE_LIST;
+	str = "unchanged";
+	test_assert(!json_node_try_get_str(&jnode, &str));
+	test_assert_strcmp(str, "unchanged");
+
+	i_zero(&jnode);
+	jnode.type = JSON_TYPE_ARRAY;
+	jnode.value.content_type = JSON_CONTENT_TYPE_LIST;
+	str = "unchanged";
+	test_assert(!json_node_try_get_str(&jnode, &str));
+	test_assert_strcmp(str, "unchanged");
+
+	test_end();
+}
+
 int main(int argc, char *argv[])
 {
 	int c;
@@ -1218,6 +1375,10 @@ int main(int argc, char *argv[])
 		test_json_tree_walker_from_node,
 		test_json_tree_node_get_member_non_object,
 		test_json_tree_node_get_member_parsed_empty_object,
+		test_json_tree_node_try_get_str_singular_types,
+		test_json_tree_node_try_get_str_non_string_content,
+		test_json_tree_node_try_get_str_container_types,
+		test_json_node_try_get_str,
 		test_json_tree_walker,
 		NULL
 	};

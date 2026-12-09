@@ -340,6 +340,45 @@ json_node_as_str(const struct json_node *jnode)
 	return json_value_as_str(&jnode->value);
 }
 
+/* Like json_node_get_str(), but returns FALSE instead of panicking if jnode
+   cannot be returned as a plain C string: its type is OBJECT, ARRAY or NONE
+   (i.e. not a value node), or its type is STRING/NUMBER/TEXT but its
+   content isn't JSON_CONTENT_TYPE_STRING - e.g. STREAM content (see
+   json_tree_node_get_str_istream()), DATA content (a string containing an
+   embedded NUL - see json_node_get_data()), or INTEGER content (a parsed
+   number - see json_node_get_intmax() and friends, or json_node_as_str()
+   for a formatted copy). A JSON true, false or null yields the literal
+   string "true", "false" or "null" rather than failing. Returns TRUE and sets
+   *str_r on success. */
+static inline bool
+json_node_try_get_str(const struct json_node *jnode, const char **str_r)
+{
+	i_assert(jnode != NULL);
+	switch (jnode->type) {
+	case JSON_TYPE_STRING:
+	case JSON_TYPE_NUMBER:
+	case JSON_TYPE_TEXT:
+		if (jnode->value.content_type != JSON_CONTENT_TYPE_STRING)
+			return FALSE;
+		*str_r = jnode->value.content.str;
+		return TRUE;
+	case JSON_TYPE_TRUE:
+		*str_r = "true";
+		return TRUE;
+	case JSON_TYPE_FALSE:
+		*str_r = "false";
+		return TRUE;
+	case JSON_TYPE_NULL:
+		*str_r = "null";
+		return TRUE;
+	case JSON_TYPE_NONE:
+	case JSON_TYPE_OBJECT:
+	case JSON_TYPE_ARRAY:
+		return FALSE;
+	}
+	return FALSE;
+}
+
 static inline const unsigned char *
 json_node_get_data(const struct json_node *jnode, size_t *size_r)
 {
