@@ -79,20 +79,28 @@ static bool skip_dcrypt = FALSE;
 
 static struct oauth2_validation_key_cache *key_cache = NULL;
 
+static int parse_jwt_token_settings(struct oauth2_settings *set,
+				    struct oauth2_request *req,
+				    const char *token, bool *is_jwt_r,
+				    const char **error_r)
+{
+	set->key_dict = keys_dict;
+	set->key_cache = key_cache;
+	i_zero(req);
+	req->pool = pool_datastack_create();
+	req->set = set;
+	t_array_init(&req->fields, 8);
+	return oauth2_try_parse_jwt(set, token, &req->fields, is_jwt_r,
+				    error_r);
+}
+
 static int parse_jwt_token(struct oauth2_request *req, const char *token,
 			   bool *is_jwt_r, const char **error_r)
 {
 	struct oauth2_settings set;
 
 	i_zero(&set);
-	set.key_dict = keys_dict;
-	set.key_cache = key_cache;
-	i_zero(req);
-	req->pool = pool_datastack_create();
-	req->set = &set;
-	t_array_init(&req->fields, 8);
-	return oauth2_try_parse_jwt(&set, token, &req->fields, is_jwt_r,
-				    error_r);
+	return parse_jwt_token_settings(&set, req, token, is_jwt_r, error_r);
 }
 
 static void test_jwt_token(const char *token)
@@ -722,6 +730,180 @@ static void test_jwt_non_object_header_body(void)
 		   token is already committed to being treated as a JWT */
 		test_assert_idx(is_jwt == TRUE, i);
 		test_assert_strcmp_idx(error, "Missing 'sub' field", i);
+	} T_END;
+
+	test_end();
+}
+
+#define JWT_TEST_HEADER "\"alg\":\"HS256\",\"typ\":\"JWT\""
+#define JWT_TEST_SUB "\"sub\":\"testuser\""
+/* far in the future, so the token never expires during the test */
+#define JWT_TEST_EXP "\"exp\":32503680000"
+#define JWT_TEST_BODY(extra) "{" JWT_TEST_SUB "," JWT_TEST_EXP extra "}"
+
+/* A member that is a JSON object or array reads as absent: a required one
+   fails the token, an optional one is skipped. */
+static void test_jwt_wrong_type_members(void)
+{
+	static const struct {
+		const char *header;
+		const char *body;
+		/* NULL: the claim is not checked */
+		const char *issuer;
+		const char *client_id;
+		const char *scope;
+		bool is_jwt;
+		/* NULL: the token is accepted */
+		const char *error;
+	} tests[] = {
+		/* sanity check: the base token is accepted */
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = JWT_TEST_BODY(""),
+			.is_jwt = TRUE,
+		},
+		/* required header member */
+		{
+			.header = "{\"alg\":{}}",
+			.body = JWT_TEST_BODY(""),
+			.error = "Cannot find 'alg' field",
+		},
+		{
+			.header = "{\"alg\":[]}",
+			.body = JWT_TEST_BODY(""),
+			.error = "Cannot find 'alg' field",
+		},
+		/* required body members */
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = "{\"sub\":{}," JWT_TEST_EXP "}",
+			.is_jwt = TRUE,
+			.error = "Missing 'sub' field",
+		},
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = "{\"sub\":[]," JWT_TEST_EXP "}",
+			.is_jwt = TRUE,
+			.error = "Missing 'sub' field",
+		},
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = "{" JWT_TEST_SUB ",\"exp\":{}}",
+			.is_jwt = TRUE,
+			.error = "Missing 'exp' field",
+		},
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = "{" JWT_TEST_SUB ",\"exp\":[]}",
+			.is_jwt = TRUE,
+			.error = "Missing 'exp' field",
+		},
+		/* optional header members */
+		{
+			.header = "{" JWT_TEST_HEADER ",\"kid\":{}}",
+			.body = JWT_TEST_BODY(""),
+			.is_jwt = TRUE,
+		},
+		{
+			.header = "{" JWT_TEST_HEADER ",\"kid\":[]}",
+			.body = JWT_TEST_BODY(""),
+			.is_jwt = TRUE,
+		},
+		/* optional body members */
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = JWT_TEST_BODY(",\"azp\":{}"),
+			.is_jwt = TRUE,
+		},
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = JWT_TEST_BODY(",\"iss\":[]"),
+			.is_jwt = TRUE,
+		},
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = JWT_TEST_BODY(",\"aud\":{}"),
+			.is_jwt = TRUE,
+		},
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = JWT_TEST_BODY(",\"aud\":[{},[]]"),
+			.is_jwt = TRUE,
+		},
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = JWT_TEST_BODY(",\"scope\":{}"),
+			.is_jwt = TRUE,
+		},
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = JWT_TEST_BODY(",\"nbf\":{}"),
+			.is_jwt = TRUE,
+		},
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = JWT_TEST_BODY(",\"iat\":[]"),
+			.is_jwt = TRUE,
+		},
+		/* the same members with the claim check configured */
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = JWT_TEST_BODY(",\"iss\":[]"),
+			.issuer = "issuer",
+			.is_jwt = TRUE,
+			.error = "Token is missing 'iss' field",
+		},
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = JWT_TEST_BODY(",\"aud\":{}"),
+			.client_id = "client",
+			.is_jwt = TRUE,
+			.error = "client_id set but aud is missing",
+		},
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = JWT_TEST_BODY(",\"aud\":[{},[]]"),
+			.client_id = "client",
+			.is_jwt = TRUE,
+			.error = "client_id not found in aud field",
+		},
+		{
+			.header = "{" JWT_TEST_HEADER "}",
+			.body = JWT_TEST_BODY(",\"scope\":{}"),
+			.scope = "mail",
+			.is_jwt = TRUE,
+			.error = "scope set but not found in token",
+		},
+	};
+
+	test_begin("JWT wrong type members");
+
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) T_BEGIN {
+		buffer_t *tokenbuf = t_buffer_create(128);
+		const char *const issuers[] = { tests[i].issuer, NULL };
+		struct oauth2_settings set;
+		struct oauth2_request req;
+		const char *error = NULL;
+		bool is_jwt;
+		int ret;
+
+		i_zero(&set);
+		if (tests[i].issuer != NULL)
+			set.issuers = issuers;
+		set.client_id = tests[i].client_id;
+		set.scope = tests[i].scope;
+
+		base64url_encode_str(tests[i].header, tokenbuf);
+		buffer_append(tokenbuf, ".", 1);
+		base64url_encode_str(tests[i].body, tokenbuf);
+		sign_jwt_token_hs256(tokenbuf, hs_sign_key);
+
+		ret = parse_jwt_token_settings(&set, &req, str_c(tokenbuf),
+					       &is_jwt, &error);
+		test_assert_cmp_idx(ret, ==, tests[i].error == NULL ? 0 : -1,
+				    i);
+		test_assert_idx(is_jwt == tests[i].is_jwt, i);
+		test_assert_strcmp_idx(error, tests[i].error, i);
 	} T_END;
 
 	test_end();
@@ -1672,6 +1854,7 @@ int main(void)
 		test_jwt_broken_token,
 		test_jwt_unsupported_alg,
 		test_jwt_non_object_header_body,
+		test_jwt_wrong_type_members,
 		test_jwt_dates,
 		test_jwt_key_files,
 		test_jwt_kid_escape,
