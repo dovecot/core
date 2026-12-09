@@ -543,10 +543,8 @@ void imapc_transaction_save_rollback(struct mail_save_context *_ctx)
 
 	/* Expunge the already copied or appended mails from the remote
 	   server */
-	if (ctx->failed && array_is_created(&ctx->dest_saved_uids)) {
+	if (ctx->failed && array_is_created(&ctx->dest_saved_uids))
 		imapc_rollback_send_expunge(ctx);
-		array_free(&ctx->dest_saved_uids);
-	}
 
 	if (ctx->finished || ctx->failed) {
 		array_free(&ctx->dest_saved_uids);
