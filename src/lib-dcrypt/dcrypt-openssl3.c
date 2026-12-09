@@ -2397,7 +2397,7 @@ dcrypt_openssl_load_private_key_jwk(struct dcrypt_private_key **key_r,
 
 	if (kty == NULL) {
 		error = "Missing key type";
-		ret = false;
+		ret = FALSE;
 	} else if (strcmp(kty, "EC") == 0 || strcmp(kty, "OKP") == 0) {
 		ret = load_jwk_curve_key(&pkey, TRUE, root, password, dec_key,
 					 &error);
@@ -2480,7 +2480,7 @@ dcrypt_openssl_load_public_key_jwk(struct dcrypt_public_key **key_r,
 
 	if (kty == NULL) {
 		error = "Missing key type";
-		ret = false;
+		ret = FALSE;
 	} else if (strcmp(kty, "EC") == 0 || strcmp(kty, "OKP") == 0) {
 		ret = load_jwk_curve_key(&pkey, FALSE, root, NULL, NULL,
 					 &error);
