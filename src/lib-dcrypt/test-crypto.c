@@ -2378,6 +2378,235 @@ static void test_jwk_keys(void)
 	test_end();
 }
 
+#define JWK_EC_PREFIX "{\"kty\":\"EC\","
+#define JWK_EC_X "\"x\":\"Kp0Y4-Wpt-D9t_2XenFIj0LmvaZByLG69yOisek4aMI\","
+#define JWK_EC_Y "\"y\":\"wjEPB5BhH5SRPw1cCN5grWrLCphrW19fCFR8p7c9O5o\","
+#define JWK_EC_D "\"d\":\"Po2z9rs86J2Qb_xWprr4idsWNPlgKf3G8-mftnE2ync\""
+#define JWK_RSA_N "\"n\":\"vvznTCNpPXQW_HND7U3gGEzSiu_kgRrv\","
+#define JWK_RSA_E "\"e\":\"AQAB\","
+#define JWK_RSA_D "\"d\":\"igf0DpYFKHHvbvLLZAWFcWqMO_fW2Owj\""
+
+static void test_jwk_keys_non_string_members(void)
+{
+	/* A member that is JSON object or array has no string value. null,
+	   true and number read as strings, so they fail later as an unknown
+	   curve. All of these must be errors, never a crash. The private and
+	   public loaders prefix the error differently, so only the common
+	   part is matched. kty is rejected while probing the key type, before
+	   the per-type loaders run. */
+	static const struct {
+		const char *key;
+		const char *error;
+		/* What the public key load does. By default it fails with the
+		   same error. */
+		enum {
+			PUBLIC_LOAD_FAILS,
+			/* the bad member is only read when loading a private
+			   key, so the public key loads fine */
+			PUBLIC_LOAD_OK,
+			/* the toy RSA modulus makes the public load fail for an
+			   unrelated reason, differently per OpenSSL version */
+			PUBLIC_LOAD_SKIP,
+		} public_load;
+	} keys[] = {
+		{
+			.key = JWK_EC_PREFIX "\"crv\":{},"
+			       JWK_EC_X JWK_EC_Y JWK_EC_D "}",
+			.error = "Missing crv parameter",
+		},
+		{
+			.key = JWK_EC_PREFIX "\"crv\":[],"
+			       JWK_EC_X JWK_EC_Y JWK_EC_D "}",
+			.error = "Missing crv parameter",
+		},
+		{
+			.key = JWK_EC_PREFIX "\"crv\":null,"
+			       JWK_EC_X JWK_EC_Y JWK_EC_D "}",
+			.error = "Unsupported curve: null",
+		},
+		{
+			.key = JWK_EC_PREFIX "\"crv\":true,"
+			       JWK_EC_X JWK_EC_Y JWK_EC_D "}",
+			.error = "Unsupported curve: true",
+		},
+		{
+			.key = JWK_EC_PREFIX "\"crv\":1,"
+			       JWK_EC_X JWK_EC_Y JWK_EC_D "}",
+			.error = "Unsupported curve: 1",
+		},
+		{
+			.key = JWK_EC_PREFIX "\"crv\":\"P-256\",\"x\":{},"
+			       JWK_EC_Y JWK_EC_D "}",
+			.error = "Missing x parameter",
+		},
+		/* a non-string y reads as no y, which EC rejects */
+		{
+			.key = JWK_EC_PREFIX "\"crv\":\"P-256\"," JWK_EC_X
+			       "\"y\":{}," JWK_EC_D "}",
+			.error = "Missing y parameter",
+		},
+		{
+			.key = JWK_EC_PREFIX "\"crv\":\"P-256\"," JWK_EC_X JWK_EC_Y
+			       "\"d\":{}}",
+			.error = "Missing d parameter",
+			.public_load = PUBLIC_LOAD_OK,
+		},
+		{
+			.key = "{\"kty\":{},\"crv\":\"P-256\"," JWK_EC_X JWK_EC_Y
+			       JWK_EC_D "}",
+			.error = "Invalid JWK key: Missing kty parameter",
+		},
+		{
+			.key = "{\"kty\":[],\"crv\":\"P-256\"," JWK_EC_X JWK_EC_Y
+			       JWK_EC_D "}",
+			.error = "Invalid JWK key: Missing kty parameter",
+		},
+		{
+			.key = "{\"kty\":\"RSA\",\"n\":{}," JWK_RSA_E JWK_RSA_D "}",
+			.error = "Missing n parameter",
+		},
+		{
+			.key = "{\"kty\":\"RSA\"," JWK_RSA_N "\"e\":[],"
+			       JWK_RSA_D "}",
+			.error = "Missing e parameter",
+		},
+		{
+			.key = "{\"kty\":\"RSA\"," JWK_RSA_N JWK_RSA_E "\"d\":{}}",
+			.error = "Missing d parameter",
+			.public_load = PUBLIC_LOAD_SKIP,
+		},
+		/* a non-string optional RSA member reads as absent, which
+		   the cross-member checks reject */
+		{
+			.key = "{\"kty\":\"RSA\"," JWK_RSA_N JWK_RSA_E JWK_RSA_D
+			       ",\"p\":{},\"q\":\"AQAB\"}",
+			.error = "p and q have to be both present",
+			.public_load = PUBLIC_LOAD_SKIP,
+		},
+		{
+			.key = "{\"kty\":\"RSA\"," JWK_RSA_N JWK_RSA_E JWK_RSA_D
+			       ",\"p\":\"AQAB\",\"q\":[]}",
+			.error = "p and q have to be both present",
+			.public_load = PUBLIC_LOAD_SKIP,
+		},
+		{
+			.key = "{\"kty\":\"RSA\"," JWK_RSA_N JWK_RSA_E JWK_RSA_D
+			       ",\"dp\":[],\"dq\":\"AQAB\",\"qi\":\"AQAB\"}",
+			.error = "dp, dq, and qi must be present together",
+			.public_load = PUBLIC_LOAD_SKIP,
+		},
+		{
+			.key = "{\"kty\":\"RSA\"," JWK_RSA_N JWK_RSA_E JWK_RSA_D
+			       ",\"dp\":\"AQAB\",\"dq\":{},\"qi\":\"AQAB\"}",
+			.error = "dp, dq, and qi must be present together",
+			.public_load = PUBLIC_LOAD_SKIP,
+		},
+		{
+			.key = "{\"kty\":\"RSA\"," JWK_RSA_N JWK_RSA_E JWK_RSA_D
+			       ",\"dp\":\"AQAB\",\"dq\":\"AQAB\",\"qi\":{}}",
+			.error = "dp, dq, and qi must be present together",
+			.public_load = PUBLIC_LOAD_SKIP,
+		},
+		{
+			.key = "{\"kty\":{}," JWK_RSA_N JWK_RSA_E JWK_RSA_D "}",
+			.error = "Invalid JWK key: Missing kty parameter",
+		},
+		{
+			.key = "{\"kty\":[]," JWK_RSA_N JWK_RSA_E JWK_RSA_D "}",
+			.error = "Invalid JWK key: Missing kty parameter",
+		},
+	};
+
+	test_begin("test_jwk_keys_non_string_members");
+
+	for (unsigned int i = 0; i < N_ELEMENTS(keys); i++) {
+		struct dcrypt_private_key *priv = NULL;
+		struct dcrypt_public_key *pub = NULL;
+		const char *error = NULL;
+
+		test_assert_idx(!dcrypt_key_load_private(&priv, keys[i].key,
+							 NULL, NULL, &error), i);
+		test_assert_idx(priv == NULL, i);
+		test_assert_idx(error != NULL &&
+				strstr(error, keys[i].error) != NULL, i);
+		if (priv != NULL)
+			dcrypt_key_unref_private(&priv);
+		if (keys[i].public_load == PUBLIC_LOAD_SKIP)
+			continue;
+
+		error = NULL;
+		bool ret = dcrypt_key_load_public(&pub, keys[i].key, &error);
+		if (keys[i].public_load == PUBLIC_LOAD_OK) {
+			test_assert_idx(ret, i);
+			test_assert_idx(pub != NULL, i);
+		} else {
+			test_assert_idx(!ret, i);
+			test_assert_idx(pub == NULL, i);
+			test_assert_idx(error != NULL &&
+					strstr(error, keys[i].error) != NULL,
+					i);
+		}
+		if (pub != NULL)
+			dcrypt_key_unref_public(&pub);
+	}
+
+	test_end();
+}
+
+static void test_jwk_keys_non_string_kid_use(void)
+{
+	/* A non-string kid or use is treated as absent, like an empty kid
+	   or an unknown use. The key still loads. */
+	static const struct {
+		const char *members;
+		const char *key_id;
+		enum dcrypt_key_usage usage;
+	} keys[] = {
+		{ "\"kid\":\"abc\",\"use\":\"sig\"",
+		  "abc", DCRYPT_KEY_USAGE_SIGN },
+		{ "\"kid\":{}", NULL, DCRYPT_KEY_USAGE_NONE },
+		{ "\"kid\":[]", NULL, DCRYPT_KEY_USAGE_NONE },
+		{ "\"use\":{}", NULL, DCRYPT_KEY_USAGE_NONE },
+		{ "\"use\":[]", NULL, DCRYPT_KEY_USAGE_NONE },
+		{ "\"kid\":{},\"use\":\"sig\"", NULL, DCRYPT_KEY_USAGE_SIGN },
+		{ "\"kid\":\"abc\",\"use\":{}", "abc", DCRYPT_KEY_USAGE_NONE },
+	};
+
+	test_begin("test_jwk_keys_non_string_kid_use");
+
+	for (unsigned int i = 0; i < N_ELEMENTS(keys); i++) T_BEGIN {
+		struct dcrypt_private_key *priv = NULL;
+		struct dcrypt_public_key *pub = NULL;
+		const char *error = NULL;
+		const char *key = t_strdup_printf(
+			"{\"kty\":\"EC\",\"crv\":\"P-256\"," JWK_EC_X JWK_EC_Y
+			"%s," JWK_EC_D "}", keys[i].members);
+
+		test_assert_idx(dcrypt_key_load_private(&priv, key, NULL, NULL,
+							&error), i);
+		test_assert_strcmp_idx(error, NULL, i);
+		if (priv != NULL) {
+			test_assert_strcmp_idx(dcrypt_key_get_id_private(priv),
+					       keys[i].key_id, i);
+			test_assert_idx(dcrypt_key_get_usage_private(priv) ==
+					keys[i].usage, i);
+			dcrypt_key_unref_private(&priv);
+		}
+
+		test_assert_idx(dcrypt_key_load_public(&pub, key, &error), i);
+		test_assert_strcmp_idx(error, NULL, i);
+		if (pub != NULL) {
+			test_assert_strcmp_idx(dcrypt_key_get_id_public(pub),
+					       keys[i].key_id, i);
+			test_assert_idx(dcrypt_key_get_usage_public(pub) ==
+					keys[i].usage, i);
+			dcrypt_key_unref_public(&pub);
+		}
+	} T_END;
+
+	test_end();
+}
+
 static void test_static_verify_rsa(void)
 {
 	const char *error = NULL;
@@ -2927,6 +3156,8 @@ int main(void)
 		test_load_invalid_keys,
 		test_raw_keys,
 		test_jwk_keys,
+		test_jwk_keys_non_string_members,
+		test_jwk_keys_non_string_kid_use,
 		test_sign_verify_rsa,
 		test_sign_rsa_pss_salt_length,
 		test_sign_verify_ecdsa,
