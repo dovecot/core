@@ -698,8 +698,7 @@ json_tree_node_get_str_istream(const struct json_tree_node *jtnode,
 		size_t size;
 		int ret;
 
-		if (!src->seekable)
-			return -1;
+		i_assert(src->seekable);
 		i_stream_seek(src, 0);
 		buf = buffer_create_dynamic(default_pool, 128);
 		while ((ret = i_stream_read_more(src, &data, &size)) > 0) {

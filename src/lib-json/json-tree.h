@@ -146,10 +146,10 @@ json_tree_node_get_str(const struct json_tree_node *jtnode)
    stream is; for STREAM content the bytes are copied out up front).  The
    caller must unref the returned stream when done.  Returns 0 on success.
    Returns -1 if the node's content type is not STRING, DATA or STREAM (e.g.
-   number/bool/null/object/array), or if it holds a STREAM-typed value whose
-   underlying stream isn't seekable - its provenance can't be verified in
-   advance (e.g. an arbitrary caller-supplied stream, as opposed to one this
-   library built internally, which is always seekable). */
+   number/bool/null/object/array).  Panics if it holds a STREAM-typed value
+   whose underlying stream isn't seekable; this cannot happen in practice,
+   because json_tree_node_add_value() asserts this at add time (see
+   json_tree_node_add_string_stream()). */
 int
 json_tree_node_get_str_istream(const struct json_tree_node *jtnode,
 			       struct istream **stream_r);
