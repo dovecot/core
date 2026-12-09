@@ -109,13 +109,18 @@ struct json_tree_node *
 json_tree_node_get_next(const struct json_tree_node *jtnode) ATTR_PURE;
 struct json_tree_node *
 json_tree_node_get_parent(const struct json_tree_node *jtnode) ATTR_PURE;
+/* Returns the first child, or NULL if jtnode has no children or is not an
+   object or array. */
 struct json_tree_node *
 json_tree_node_get_child(const struct json_tree_node *jtnode) ATTR_PURE;
-/* O(n) per call (walks from the first child) - iterating all of a node's
+/* Returns the n'th child, or NULL if there is none or jtnode is not an object
+   or array.
+   O(n) per call (walks from the first child) - iterating all of a node's
    children by increasing index with this is accidentally quadratic; use
    json_tree_node_get_child()/get_next() instead for that. */
 struct json_tree_node *
 json_tree_node_get_nth_child(const struct json_tree_node *jtnode, unsigned int n);
+/* Returns the number of children, or 0 if jtnode is not an object or array. */
 unsigned int
 json_tree_node_get_child_count(const struct json_tree_node *jtnode) ATTR_PURE;
 
@@ -125,6 +130,8 @@ struct json_tree_node *
 json_tree_node_get_member(const struct json_tree_node *jtnode,
 			  const char *name) ATTR_PURE;
 
+/* Returns the first child object whose member 'key' is a string equal to
+   'value', or NULL if there is none or jtnode is not an object or array. */
 struct json_tree_node *
 json_tree_node_get_child_with(const struct json_tree_node *jtnode,
 			      const char *key, const char *value);

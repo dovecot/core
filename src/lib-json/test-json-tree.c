@@ -1206,6 +1206,48 @@ static void test_json_tree_node_get_member_parsed_empty_object(void)
 	test_end();
 }
 
+/* The child accessors return NULL or 0 for a node that is not an object or
+   array. */
+static void test_json_tree_node_get_child_scalar(void)
+{
+	struct json_tree *jtree;
+	struct json_tree_node *root, *jtnode;
+	unsigned int i = 0;
+
+	test_begin("json tree node get_child - scalar nodes");
+	jtree = json_tree_create_object(&root);
+	json_tree_node_add_string(root, "s", "friep");
+	json_tree_node_add_number_int(root, "n", 1);
+	json_tree_node_add_true(root, "t");
+	json_tree_node_add_null(root, "z");
+	test_assert_ucmp(json_tree_node_get_child_count(root), ==, 4);
+
+	for (jtnode = json_tree_node_get_child(root); jtnode != NULL;
+	     jtnode = json_tree_node_get_next(jtnode), i++) {
+		test_assert_idx(json_tree_node_get_child(jtnode) == NULL, i);
+		test_assert_idx(json_tree_node_get_nth_child(jtnode, 0) == NULL,
+				i);
+		test_assert_ucmp_idx(json_tree_node_get_child_count(jtnode),
+				     ==, 0, i);
+		test_assert_idx(json_tree_node_get_child_with(jtnode, "s",
+							      "friep") == NULL,
+				i);
+	}
+	test_assert_ucmp(i, ==, 4);
+	json_tree_unref(&jtree);
+
+	/* never-populated tree root: type is JSON_TYPE_NONE */
+	jtree = json_tree_create();
+	root = json_tree_get_root(jtree);
+	test_assert(json_tree_node_get_child(root) == NULL);
+	test_assert(json_tree_node_get_nth_child(root, 0) == NULL);
+	test_assert_ucmp(json_tree_node_get_child_count(root), ==, 0);
+	test_assert(json_tree_node_get_child_with(root, "s", "friep") == NULL);
+	json_tree_unref(&jtree);
+
+	test_end();
+}
+
 /* singular types: same values as json_tree_node_get_str() returns,
    but through the non-panicking bool-returning API */
 static void test_json_tree_node_try_get_str_singular_types(void)
@@ -1375,6 +1417,7 @@ int main(int argc, char *argv[])
 		test_json_tree_walker_from_node,
 		test_json_tree_node_get_member_non_object,
 		test_json_tree_node_get_member_parsed_empty_object,
+		test_json_tree_node_get_child_scalar,
 		test_json_tree_node_try_get_str_singular_types,
 		test_json_tree_node_try_get_str_non_string_content,
 		test_json_tree_node_try_get_str_container_types,
