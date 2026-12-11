@@ -10,6 +10,7 @@
 #include "ostream-multiplex.h"
 #include "connection.h"
 #include "str.h"
+#include "str-sanitize.h"
 #include "strescape.h"
 #include "version.h"
 #include "master-service.h"
@@ -56,6 +57,9 @@ struct anvil_connection {
 	pid_t pid;
 	bool fifo:1;
 	bool added_to_hash:1;
+	/* Ignore the rest of the current line, because its beginning was
+	   too long and was already dropped. */
+	bool skip_line:1;
 };
 
 struct anvil_cmd_kick_target {
@@ -81,6 +85,7 @@ struct anvil_cmd_kick {
 };
 
 static struct connection_list *anvil_connections;
+static struct connection_list *anvil_fifo_connections;
 static HASH_TABLE(struct anvil_connection_key *, struct anvil_connection *)
 	anvil_connections_hash;
 static unsigned int anvil_global_kick_count = 0;
@@ -666,7 +671,8 @@ anvil_connection_request(struct anvil_connection *conn,
 		}
 	}
 	if (cmd_def == NULL) {
-		*error_r = t_strconcat("Unknown command: ", cmd, NULL);
+		*error_r = t_strconcat("Unknown command: ",
+				       str_sanitize(cmd, 40), NULL);
 		return -1;
 	}
 	if (conn->conn_type != cmd_def->allowed_type) {
@@ -764,13 +770,6 @@ anvil_connection_input_line(struct connection *_conn, const char *line)
 	if (!conn->conn.version_received) {
 		if (!version_string_verify(line, "anvil-client",
 				ANVIL_CLIENT_PROTOCOL_MAJOR_VERSION)) {
-			if (anvil_restarted &&
-			    (conn->conn_type == ANVIL_CONNECTION_TYPE_SHARED_FIFO ||
-			     conn->fifo)) {
-				/* old pending data. ignore input until we get
-				   the handshake. */
-				return 1;
-			}
 			e_error(_conn->event,
 				"Anvil client not compatible with this server "
 				"(mixed old and new binaries?) %s", line);
@@ -781,7 +780,7 @@ anvil_connection_input_line(struct connection *_conn, const char *line)
 	}
 
 	args = t_strsplit_tabescaped(line);
-	if (!connection_handshake_received(&conn->conn) && !conn->fifo) {
+	if (!connection_handshake_received(&conn->conn)) {
 		if (anvil_connection_handshake(conn, args) < 0)
 			return -1;
 		connection_set_handshake_ready(&conn->conn);
@@ -801,12 +800,82 @@ anvil_connection_input_line(struct connection *_conn, const char *line)
 	return 1;
 }
 
+static void
+anvil_fifo_input_line(struct anvil_connection *conn, const char *line)
+{
+	const char *const *args, *error;
+
+	if (line[0] == '\0')
+		return;
+
+	if (!conn->conn.version_received) {
+		if (version_string_verify(line, "anvil-client",
+				ANVIL_CLIENT_PROTOCOL_MAJOR_VERSION))
+			conn->conn.version_received = TRUE;
+		else if (anvil_restarted) {
+			/* old pending data. ignore input until we get
+			   the handshake. */
+			e_debug(conn->conn.event,
+				"Ignoring input before the version line");
+		} else {
+			e_error(conn->conn.event,
+				"Ignoring input before a compatible version line (mixed old and new binaries?): %s",
+				str_sanitize(t_strcut(line, '\t'), 40));
+		}
+		return;
+	}
+
+	args = t_strsplit_tabescaped(line);
+	if (strcmp(args[0], "VERSION") == 0) {
+		/* Handshake after the version was already received. */
+		return;
+	}
+	if (anvil_connection_request(conn, args, &error) < 0)
+		e_error(conn->conn.event, "Ignoring invalid input: %s", error);
+}
+
+static void anvil_fifo_input(struct connection *_conn)
+{
+	struct anvil_connection *conn =
+		container_of(_conn, struct anvil_connection, conn);
+	struct istream *input = _conn->input;
+	const char *line;
+	int ret;
+
+	/* A FIFO is shared by all service processes. Never disconnect it
+	   because of its input, since then the rest of the processes couldn't
+	   be tracked anymore. */
+	while ((ret = connection_input_read(_conn)) == -2) {
+		/* The buffer is full without any newline. Drop it and the
+		   rest of the line. */
+		if (!_conn->version_received && anvil_restarted)
+			e_debug(_conn->event, "Ignoring too long input line");
+		else
+			e_error(_conn->event, "Ignoring too long input line");
+		i_stream_skip(input, i_stream_get_data_size(input));
+		conn->skip_line = TRUE;
+	}
+	if (ret < 0)
+		return;
+
+	while ((line = i_stream_next_line(input)) != NULL) {
+		if (conn->skip_line) {
+			conn->skip_line = FALSE;
+			continue;
+		}
+		T_BEGIN {
+			anvil_fifo_input_line(conn, line);
+		} T_END;
+	}
+}
+
 void anvil_connection_create(int fd, enum anvil_connection_type type, bool fifo)
 {
 	struct anvil_connection *conn;
 
 	conn = i_new(struct anvil_connection, 1);
-	connection_init_server(anvil_connections, &conn->conn, "anvil", fd, fd);
+	connection_init_server(fifo ? anvil_fifo_connections : anvil_connections,
+			       &conn->conn, "anvil", fd, fd);
 	conn->refcount = 1;
 	conn->conn.version_received = FALSE;
 	if (!fifo) {
@@ -891,7 +960,8 @@ void anvil_get_global_counts(unsigned int *connection_count_r,
 			     unsigned int *cmd_counter_r,
 			     unsigned int *connect_dump_counter_r)
 {
-	*connection_count_r = anvil_connections->connections_count;
+	*connection_count_r = anvil_connections->connections_count +
+		anvil_fifo_connections->connections_count;
 	*kicks_pending_count_r = anvil_global_kick_count;
 	*cmd_counter_r = anvil_global_cmd_counter;
 	*connect_dump_counter_r = anvil_global_connect_dump_count;
@@ -902,9 +972,20 @@ static struct connection_settings anvil_connections_set = {
 	.input_max_size = MAX_INBUF_SIZE,
 };
 
+static struct connection_settings anvil_fifo_connections_set = {
+	.dont_send_version = TRUE,
+	.input_max_size = MAX_INBUF_SIZE,
+	.input_full_behavior = CONNECTION_BEHAVIOR_ALLOW,
+};
+
 static struct connection_vfuncs anvil_connections_vfuncs = {
 	.destroy = anvil_connection_destroy,
 	.input_line = anvil_connection_input_line,
+};
+
+static struct connection_vfuncs anvil_fifo_connections_vfuncs = {
+	.destroy = anvil_connection_destroy,
+	.input = anvil_fifo_input,
 };
 
 void anvil_connections_init(const char *base_dir,
@@ -917,11 +998,15 @@ void anvil_connections_init(const char *base_dir,
 			  anvil_connection_key_hash, anvil_connection_key_cmp);
 	anvil_connections = connection_list_init(&anvil_connections_set,
 						 &anvil_connections_vfuncs);
+	anvil_fifo_connections =
+		connection_list_init(&anvil_fifo_connections_set,
+				     &anvil_fifo_connections_vfuncs);
 }
 
 void anvil_connections_deinit(void)
 {
 	connection_list_deinit(&anvil_connections);
+	connection_list_deinit(&anvil_fifo_connections);
 
 	i_assert(hash_table_count(anvil_connections_hash) == 0);
 	hash_table_destroy(&anvil_connections_hash);
