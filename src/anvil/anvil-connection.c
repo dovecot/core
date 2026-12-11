@@ -394,6 +394,7 @@ anvil_cmd_connect(struct anvil_connection *conn ATTR_UNUSED,
 {
 	guid_128_t conn_guid;
 	struct connect_limit_key key;
+	const char *error;
 	pid_t pid;
 
 	if (args[0] == NULL || args[1] == NULL) {
@@ -436,6 +437,12 @@ anvil_cmd_connect(struct anvil_connection *conn ATTR_UNUSED,
 	const char *const *alt_usernames = NULL;
 	if (args[0] != NULL) {
 		alt_usernames = t_strsplit_tabescaped(args[0]);
+		if (connect_limit_alt_usernames_validate(alt_usernames,
+							 &error) < 0) {
+			*error_r = t_strdup_printf(
+				"CONNECT: Invalid alt usernames: %s", error);
+			return -1;
+		}
 		args++;
 	}
 	connect_limit_connect(connect_limit, pid, &key,

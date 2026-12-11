@@ -39,6 +39,12 @@ struct connect_limit_iter_result {
 	guid_128_t conn_guid;
 };
 
+/* Check that alt_usernames (NULL-terminated, may be NULL) contains
+   field name + value pairs, and that no field name is repeated.
+   connect_limit_connect() must be called only with valid alt_usernames. */
+int connect_limit_alt_usernames_validate(const char *const *alt_usernames,
+					 const char **error_r);
+
 struct connect_limit *connect_limit_init(void);
 void connect_limit_deinit(struct connect_limit **limit);
 

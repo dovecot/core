@@ -7,6 +7,7 @@
 #include "sort.h"
 #include "str.h"
 #include "str-table.h"
+#include "str-sanitize.h"
 #include "strescape.h"
 #include "ostream.h"
 #include "connect-limit.h"
@@ -115,6 +116,28 @@ static int userip_cmp(const struct userip *userip1,
 	if (ret != 0)
 		return ret;
 	return strcmp(userip1->protocol, userip2->protocol);
+}
+
+int connect_limit_alt_usernames_validate(const char *const *alt_usernames,
+					 const char **error_r)
+{
+	unsigned int count = str_array_length(alt_usernames);
+
+	if ((count % 2) != 0) {
+		*error_r = "Alt username field without a value";
+		return -1;
+	}
+	for (unsigned int i = 2; i < count; i += 2) {
+		for (unsigned int j = 0; j < i; j += 2) {
+			if (strcmp(alt_usernames[i], alt_usernames[j]) == 0) {
+				*error_r = t_strdup_printf(
+					"Alt username field '%s' is repeated",
+					str_sanitize(alt_usernames[i], 40));
+				return -1;
+			}
+		}
+	}
+	return 0;
 }
 
 struct connect_limit *connect_limit_init(void)

@@ -425,11 +425,57 @@ static void test_connect_limit_random(void)
 	test_end();
 }
 
+static void test_connect_limit_alt_usernames_validate(void)
+{
+	const struct {
+		const char *const *alt_usernames;
+		bool valid;
+	} tests[] = {
+		{ NULL, TRUE },
+		{ (const char *const []){ NULL }, TRUE },
+		{ (const char *const []){ "f", "a", NULL }, TRUE },
+		{ (const char *const []){ "f", "a", "g", "a", NULL }, TRUE },
+		{ (const char *const []){ "f", "a", "g", "b", "h", "", NULL }, TRUE },
+		/* repeated field name */
+		{ (const char *const []){ "f", "a", "f", "b", NULL }, FALSE },
+		{ (const char *const []){ "f", "a", "f", "a", NULL }, FALSE },
+		{ (const char *const []){ "f", "a", "g", "b", "f", "c", NULL }, FALSE },
+		/* a value equal to a field name isn't a repeat */
+		{ (const char *const []){ "f", "g", "g", "f", NULL }, TRUE },
+		/* field without a value */
+		{ (const char *const []){ "f", NULL }, FALSE },
+		{ (const char *const []){ "f", "a", "g", NULL }, FALSE },
+	};
+	const char *error;
+
+	test_begin("connect limit alt usernames validate");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		error = NULL;
+		test_assert_idx((connect_limit_alt_usernames_validate(
+			tests[i].alt_usernames, &error) == 0) == tests[i].valid, i);
+		test_assert_idx((error == NULL) == tests[i].valid, i);
+	}
+	test_assert(connect_limit_alt_usernames_validate(
+		(const char *const []){ "f", "a", "f", "b", NULL }, &error) < 0);
+	test_assert_strcmp(error, "Alt username field 'f' is repeated");
+	/* the error is logged, so the field name from the line is sanitized */
+	const char *const long_fields[] = {
+		"0123456789012345678901234567890123456789012345", "a",
+		"0123456789012345678901234567890123456789012345", "b", NULL
+	};
+	test_assert(connect_limit_alt_usernames_validate(long_fields,
+							 &error) < 0);
+	test_assert_strcmp(error, "Alt username field "
+		"'0123456789012345678901234567890123456...' is repeated");
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
 		test_connect_limit,
 		test_connect_limit_random,
+		test_connect_limit_alt_usernames_validate,
 		NULL
 	};
 	return test_run(test_functions);
