@@ -267,6 +267,7 @@ liblib_la_SOURCES = \
 	read-full.c \
 	restrict-access.c \
 	restrict-process-size.c \
+	rfc4514-parser.c \
 	safe-memset.c \
 	safe-mkdir.c \
 	safe-mkstemp.c \
@@ -437,6 +438,7 @@ headers = \
 	read-full.h \
 	restrict-access.h \
 	restrict-process-size.h \
+	rfc4514-parser.h \
 	safe-memset.h \
 	safe-mkdir.h \
 	safe-mkstemp.h \
@@ -570,6 +572,7 @@ test_lib_SOURCES = \
 	test-priorityq.c \
 	test-random.c \
 	test-rate-limit.c \
+	test-rfc4514-parser.c \
 	test-seq-range-array.c \
 	test-seq-set-builder.c \
 	test-stats-dist.c \
