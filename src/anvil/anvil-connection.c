@@ -415,6 +415,12 @@ anvil_cmd_connect(struct anvil_connection *conn ATTR_UNUSED,
 		*error_r = "CONNECT: Invalid ident string";
 		return -1;
 	}
+	if (key.service[0] == '\0' || strchr(key.service, '/') != NULL) {
+		/* The service name is used in the path of the process's admin
+		   socket. */
+		*error_r = "CONNECT: Invalid service name";
+		return -1;
+	}
 	/* extra parameters: */
 	enum kick_type kick_type = KICK_TYPE_NONE;
 	if (args[0] != NULL) {
