@@ -13,6 +13,7 @@
 #include "istream-base64.h"
 #include "randgen.h"
 #include "hash-method.h"
+#include "sha2.h"
 #include "test-common.h"
 #include "hex-binary.h"
 
@@ -734,6 +735,144 @@ static void test_read_garbage(void)
 	test_end();
 }
 
+static buffer_t *
+test_encrypt_random_payload(const char *algo,
+			    enum io_stream_encrypt_flags flags)
+{
+	unsigned char payload[IO_BLOCK_SIZE];
+
+	random_fill(payload, sizeof(payload));
+	buffer_t *buf = buffer_create_dynamic(default_pool, sizeof(payload));
+	struct ostream *os = o_stream_create_buffer(buf);
+	struct ostream *os_2 = o_stream_create_encrypt(os, algo,
+						       test_v2_kp.pub, flags);
+	o_stream_nsend(os_2, payload, sizeof(payload));
+	test_assert(o_stream_finish(os_2) > 0);
+	test_assert(os_2->stream_errno == 0);
+	o_stream_unref(&os);
+	o_stream_unref(&os_2);
+	return buf;
+}
+
+static int
+test_decrypt_all(const buffer_t *buf, size_t *size_r, const char **error_r)
+{
+	struct istream *is = test_istream_create_data(buf->data, buf->used);
+	struct istream *ds = i_stream_create_decrypt(is, test_v2_kp.priv);
+	ssize_t ret;
+	int stream_errno;
+
+	i_stream_unref(&is);
+	*size_r = 0;
+	while ((ret = i_stream_read(ds)) > 0) {
+		*size_r += ret;
+		i_stream_skip(ds, ret);
+	}
+	test_assert(ret == -1);
+	stream_errno = ds->stream_errno;
+	*error_r = t_strdup(i_stream_get_error(ds));
+	i_stream_unref(&ds);
+	return stream_errno;
+}
+
+static void
+test_flip_byte(buffer_t *buf, size_t pos)
+{
+	unsigned char *data = buffer_get_modifiable_data(buf, NULL);
+
+	i_assert(pos < buf->used);
+	data[pos] ^= 0x01;
+}
+
+static void test_read_v1_corrupted_key_digest(void)
+{
+	const char *error;
+	size_t pos, size;
+	uint16_t len;
+
+	test_begin("test_read_v1_corrupted_key_digest");
+	buffer_t *buf = test_encrypt_random_payload("<unused>",
+						    IO_STREAM_ENC_VERSION_1);
+
+	/* unmodified stream decrypts */
+	test_assert(test_decrypt_all(buf, &size, &error) == 0);
+	test_assert(size == IO_BLOCK_SIZE);
+
+	/* magic, version and key data length, followed by the ephemeral
+	   key, the public key id and the encryption key digest */
+	pos = sizeof(IOSTREAM_CRYPT_MAGIC) + 1 + 2;
+	for (unsigned int i = 0; i < 2; i++) {
+		test_assert(pos + 2 <= buf->used);
+		len = be16_to_cpu_unaligned(CONST_PTR_OFFSET(buf->data, pos));
+		pos += 2 + len;
+	}
+	test_assert(pos + 2 <= buf->used);
+	len = be16_to_cpu_unaligned(CONST_PTR_OFFSET(buf->data, pos));
+	test_assert(len == SHA256_RESULTLEN);
+
+	/* change the last byte of the encryption key digest */
+	test_flip_byte(buf, pos + 2 + len - 1);
+	test_assert(test_decrypt_all(buf, &size, &error) == EIO);
+	test_assert(size == 0);
+	test_assert(strstr(error, "decrypted key is invalid") != NULL);
+
+	buffer_free(&buf);
+	test_end();
+}
+
+static void test_read_v2_corrupted_key_hash(void)
+{
+	const char *error;
+	size_t size;
+	uint32_t hdr_len;
+
+	test_begin("test_read_v2_corrupted_key_hash");
+	buffer_t *buf = test_encrypt_random_payload(
+		LN_aes_256_cbc"-"LN_sha256, IO_STREAM_ENC_INTEGRITY_HMAC);
+
+	/* unmodified stream decrypts */
+	test_assert(test_decrypt_all(buf, &size, &error) == 0);
+	test_assert(size == IO_BLOCK_SIZE);
+
+	/* the header ends with the key data hash. hdr_len is the total
+	   header length, which follows the magic, version and flags. */
+	test_assert(buf->used >= sizeof(IOSTREAM_CRYPT_MAGIC) + 1 + 4 + 4);
+	hdr_len = be32_to_cpu_unaligned(CONST_PTR_OFFSET(buf->data,
+		sizeof(IOSTREAM_CRYPT_MAGIC) + 1 + 4));
+	test_assert(hdr_len > SHA256_RESULTLEN && hdr_len < buf->used);
+
+	/* change the last byte of the key data hash */
+	test_flip_byte(buf, hdr_len - 1);
+	test_assert(test_decrypt_all(buf, &size, &error) == EIO);
+	test_assert(size == 0);
+	test_assert(strstr(error, "corrupted header ekhash") != NULL);
+
+	buffer_free(&buf);
+	test_end();
+}
+
+static void test_read_v2_corrupted_mac(void)
+{
+	const char *error;
+	size_t size;
+
+	test_begin("test_read_v2_corrupted_mac");
+	buffer_t *buf = test_encrypt_random_payload(
+		LN_aes_256_cbc"-"LN_sha256, IO_STREAM_ENC_INTEGRITY_HMAC);
+
+	/* unmodified stream decrypts */
+	test_assert(test_decrypt_all(buf, &size, &error) == 0);
+	test_assert(size == IO_BLOCK_SIZE);
+
+	/* change the last byte of the HMAC footer */
+	test_flip_byte(buf, buf->used - 1);
+	test_assert(test_decrypt_all(buf, &size, &error) == EIO);
+	test_assert(strstr(error, "Cannot verify MAC: mismatch") != NULL);
+
+	buffer_free(&buf);
+	test_end();
+}
+
 static void test_free_keys()
 {
 	dcrypt_key_unref_private(&test_v1_kp.priv);
@@ -789,6 +928,9 @@ int main(void)
 		test_write_read_v2_x25519,
 #endif
 		test_write_read_v2_kem,
+		test_read_v1_corrupted_key_digest,
+		test_read_v2_corrupted_key_hash,
+		test_read_v2_corrupted_mac,
 		test_free_keys,
 		test_read_0_to_400_byte_garbage,
 		test_read_large_header,
