@@ -12,6 +12,7 @@
 #include "str.h"
 #include "strescape.h"
 #include "env-util.h"
+#include "fd-util.h"
 #include "mmap-util.h"
 #include "home-expand.h"
 #include "process-title.h"
@@ -747,6 +748,9 @@ master_service_init(const char *name, enum master_service_flags flags,
 	}
 
 	if ((service->flags & MASTER_SERVICE_FLAG_STANDALONE) == 0) {
+		/* The anvil fd is shared by all service processes. Don't leak
+		   it to the programs this process executes. */
+		fd_close_on_exec(MASTER_ANVIL_FD, TRUE);
 		env_remove(MASTER_SERVICE_ENV);
 		env_remove(MASTER_SERVICE_SOCKET_COUNT_ENV);
 		env_remove(MASTER_UID_ENV);
