@@ -406,7 +406,7 @@ anvil_cmd_connect(struct anvil_connection *conn ATTR_UNUSED,
 		return -1;
 	}
 	args++;
-	if (str_to_pid(args[0], &pid) < 0) {
+	if (str_to_pid(args[0], &pid) < 0 || pid <= 0) {
 		*error_r = "CONNECT: Invalid pid";
 		return -1;
 	}
@@ -474,7 +474,7 @@ anvil_cmd_disconnect(struct anvil_connection *conn ATTR_UNUSED,
 		return -1;
 	}
 	args++;
-	if (str_to_pid(args[0], &pid) < 0) {
+	if (str_to_pid(args[0], &pid) < 0 || pid <= 0) {
 		*error_r = "DISCONNECT: Invalid pid";
 		return -1;
 	}
@@ -548,7 +548,7 @@ anvil_cmd_kill(struct anvil_connection *conn ATTR_UNUSED,
 		*error_r = "KILL: Not enough parameters";
 		return -1;
 	}
-	if (str_to_pid(args[0], &pid) < 0) {
+	if (str_to_pid(args[0], &pid) < 0 || pid <= 0) {
 		*error_r = "KILL: Invalid pid";
 		return -1;
 	}
