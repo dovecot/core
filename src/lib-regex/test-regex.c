@@ -3,6 +3,7 @@
 #include "lib.h"
 #include "test-common.h"
 #include "array.h"
+#include "lib-signals.h"
 #include "str.h"
 #include "dregex.h"
 
@@ -513,6 +514,41 @@ static void test_dregex_capture_group_limit(void)
 	test_end();
 }
 
+static void test_dregex_cpu_limit(void)
+{
+	/* The match is quadratic: [a-z]* scans to the end of the subject from
+	   every start position and finds no digit followed by X. */
+	const char *const pattern = "(?:[a-z]*[0-9]X|1$)";
+	const char *const limit_error = "CPU time limit exceeded";
+	const unsigned int len = 200000;
+	struct dregex_code *code = create_limited_code();
+	const char *error = NULL;
+	string_t *result = t_str_new(16);
+	char *subject = t_malloc0(len + 2);
+
+	test_begin("dregex cpu limit");
+
+	lib_signals_init();
+	memset(subject, 'a', len);
+	subject[len] = '1';
+
+	test_assert_cmp(dregex_code_compile(code, pattern, 0, &error), ==, 0);
+	/* the pattern matches when nothing limits it */
+	test_assert_cmp(dregex_code_match(code, "aa1", &error), ==, 1);
+	test_assert_cmp(dregex_code_match(code, subject, &error), ==, -1);
+	test_assert_strcmp(error, limit_error);
+	test_assert_cmp(dregex_code_replace(code, subject, "R", result, 0,
+					    &error), ==, -1);
+	test_assert_strcmp(error, limit_error);
+	test_assert_cmp(dregex_code_replace(code, "aa1", "R", result, 0,
+					    &error), ==, 1);
+	test_assert_strcmp(str_c(result), "aaR");
+
+	dregex_code_free(&code);
+	lib_signals_deinit();
+	test_end();
+}
+
 static void test_dregex_export_import(void)
 {
 	const char *const skip_empty[] = { "ac", "a", "c", NULL };
@@ -618,6 +654,7 @@ int main(void)
 		test_dregex_code_match_groups,
 		test_dregex_match_groups,
 		test_dregex_capture_group_limit,
+		test_dregex_cpu_limit,
 		test_dregex_export_import,
 		NULL
 	};

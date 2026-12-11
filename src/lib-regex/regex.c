@@ -34,6 +34,9 @@ struct dregex_code {
 	pcre2_code *pat;
 
 	struct cpu_limit *climit;
+	/* The substitute callout's negative return doesn't make
+	   pcre2_substitute() fail, so it is reported through this. */
+	bool substitute_climit_exceeded;
 
 	unsigned int max_depth;
 	unsigned int max_cpu_seconds;
@@ -58,7 +61,7 @@ static int dregex_code_callout(pcre2_callout_block *block ATTR_UNUSED, void *ctx
 {
 	struct dregex_code *code = ctx;
 	if (cpu_limit_exceeded(code->climit))
-		return PCRE2_ERROR_PATTERN_TOO_COMPLICATED;
+		return PCRE2_ERROR_CALLOUT;
 	return 0;
 }
 
@@ -66,7 +69,12 @@ static int dregex_code_callout(pcre2_callout_block *block ATTR_UNUSED, void *ctx
 static int
 dregex_code_substitute_callout(pcre2_substitute_callout_block *block ATTR_UNUSED, void *ctx)
 {
-	return dregex_code_callout(NULL, ctx);
+	struct dregex_code *code = ctx;
+
+	if (dregex_code_callout(NULL, ctx) == 0)
+		return 0;
+	code->substitute_climit_exceeded = TRUE;
+	return PCRE2_ERROR_CALLOUT;
 }
 #endif
 
@@ -155,6 +163,11 @@ static int handle_error(int ret, const char *func, const char **error_r)
 	PCRE2_UCHAR buf[256];
 	if (ret == PCRE2_ERROR_NOMEMORY)
 		i_fatal_status(FATAL_OUTOFMEM, "%s(): Out of memory", func);
+	if (ret == PCRE2_ERROR_CALLOUT) {
+		/* the callout is used only for the CPU limit */
+		*error_r = "CPU time limit exceeded";
+		return -1;
+	}
 	int rc = pcre2_get_error_message(ret, buf, sizeof(buf));
 		/* Ignore, the error didn't fit to buffer */
 	if (rc == PCRE2_ERROR_BADDATA) {
@@ -492,6 +505,7 @@ int dregex_code_replace_full(struct dregex_code *code,
 		pcre2_match_data *mdata =
 			pcre2_match_data_create_from_pattern(code->pat, code->gctx);
 
+		code->substitute_climit_exceeded = FALSE;
 		code->climit = cpu_limit_init(code->max_cpu_seconds,
 					      CPU_LIMIT_TYPE_ALL);
 		ret = pcre2_substitute(code->pat, subject32, slen, startoffset,
@@ -499,6 +513,10 @@ int dregex_code_replace_full(struct dregex_code *code,
 				       mdata, code->mctx, replacement32, rlen,
 				       result32, &result_len);
 		cpu_limit_deinit(&code->climit);
+		/* The probing call has no room for the output, so PCRE2 almost
+		   never reaches the substitute callout here. */
+		if (code->substitute_climit_exceeded)
+			ret = PCRE2_ERROR_CALLOUT;
 		/* Ignore NOMEMORY error here, it's because we asked how long
 		   the result would be. */
 		if (ret != PCRE2_ERROR_NOMEMORY && ret < 0) {
@@ -510,12 +528,15 @@ int dregex_code_replace_full(struct dregex_code *code,
 			result32 = i_new(PCRE2_UCHAR, result_len);
 
 		/* Run it again as we know the buffer size now */
+		code->substitute_climit_exceeded = FALSE;
 		code->climit = cpu_limit_init(code->max_cpu_seconds,
 					      CPU_LIMIT_TYPE_ALL);
 		ret = pcre2_substitute(code->pat, subject32, slen, startoffset, options,
 				       mdata, code->mctx, replacement32, rlen,
 				       result32, &result_len);
 		cpu_limit_deinit(&code->climit);
+		if (code->substitute_climit_exceeded)
+			ret = PCRE2_ERROR_CALLOUT;
 		pcre2_match_data_free(mdata);
 	} while(0); T_END;
 
