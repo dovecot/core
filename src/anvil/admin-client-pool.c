@@ -12,6 +12,7 @@ struct admin_client_cmd_context {
 
 struct admin_client_ref {
 	int refcount;
+	char *service;
 	pid_t pid;
 	struct admin_client *client;
 	struct admin_client_pool *pool;
@@ -45,6 +46,7 @@ void admin_client_pool_deinit(struct admin_client_pool **_pool)
 	array_foreach_elem(&pool->clients, client) {
 		i_assert(client->refcount == 0);
 		admin_client_unref(&client->client);
+		i_free(client->service);
 		i_free(client);
 	}
 	array_free(&pool->clients);
@@ -69,6 +71,7 @@ static void admin_client_pool_cleanup(struct admin_client_pool *pool)
 		struct admin_client_ref *client = clients[i-1];
 		if (client->refcount == 0) {
 			admin_client_unref(&client->client);
+			i_free(client->service);
 			i_free(client);
 			array_delete(&pool->clients, i-1, 1);
 		}
@@ -82,7 +85,8 @@ admin_client_pool_get(struct admin_client_pool *pool,
 	struct admin_client_ref *client;
 
 	array_foreach_elem(&pool->clients, client) {
-		if (client->pid == pid) {
+		if (client->pid == pid &&
+		    strcmp(client->service, service) == 0) {
 			if (client->refcount++ == 0) {
 				i_assert(pool->idle_connection_count > 0);
 				pool->idle_connection_count--;
@@ -93,6 +97,7 @@ admin_client_pool_get(struct admin_client_pool *pool,
 
 	client = i_new(struct admin_client_ref, 1);
 	client->refcount = 1;
+	client->service = i_strdup(service);
 	client->pid = pid;
 	client->client = admin_client_init(pool->base_dir, service, pid);
 	client->pool = pool;
