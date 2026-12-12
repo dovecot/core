@@ -336,9 +336,10 @@ kick_user_with_signal(struct anvil_cmd_kick_target *target, const char *cmd)
 
 static void
 kick_user_iter_result(struct anvil_cmd_kick *kick,
-		      const struct connect_limit_iter_result *result,
-		      string_t *cmd)
+		      const struct connect_limit_iter_result *result)
 {
+	string_t *cmd;
+
 	switch (result->kick_type) {
 	case KICK_TYPE_NONE:
 		break;
@@ -369,7 +370,7 @@ kick_user_iter_result(struct anvil_cmd_kick *kick,
 			   service. */
 			break;
 		}
-		str_truncate(cmd, 0);
+		cmd = t_str_new(128);
 		if (result->kick_type == KICK_TYPE_SIGNAL_WITH_SOCKET)
 			str_append(cmd, "KICK-USER-SIGNAL\t");
 		else
@@ -405,7 +406,6 @@ kick_user_iter_result(struct anvil_cmd_kick *kick,
 static bool kick_user_iter_more(struct anvil_cmd_kick *kick)
 {
 	struct connect_limit_iter_result result;
-	string_t *cmd = t_str_new(128);
 
 	/* The kick may have been paused. Check the PID again, since the old
 	   result can be arbitrarily old. */
@@ -418,7 +418,9 @@ static bool kick_user_iter_more(struct anvil_cmd_kick *kick)
 		if (!connect_limit_iter_next(kick->iter, &result))
 			break;
 
-		kick_user_iter_result(kick, &result, cmd);
+		T_BEGIN {
+			kick_user_iter_result(kick, &result);
+		} T_END;
 		kick->prev_pid = result.pid;
 	}
 	connect_limit_iter_deinit(&kick->iter);
