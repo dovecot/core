@@ -100,15 +100,14 @@ void admin_client_unref(struct admin_client **_client)
 
 static void admin_client_connected(struct connection *conn, bool success)
 {
-	struct admin_client *client =
-		container_of(conn, struct admin_client, conn);
-
 	if (success)
 		return;
 
 	e_error(conn->event, "net_connect_unix(%s) failed: %m",
 		conn->base_name);
-	admin_client_fail_commands(client, "Failed to connect to admin socket");
+	/* connection_client_connect_failed() calls destroy() right after this,
+	   which fails the commands. Failing them here could free the client
+	   before that. */
 }
 
 #undef admin_client_send_cmd
