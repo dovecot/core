@@ -219,6 +219,8 @@ static void kick_more(void *context ATTR_UNUSED)
 	timeout_remove(&to_kick);
 	for (kick = anvil_kicks; kick != NULL; kick = next) {
 		next = kick->next;
+		if (kick->iter == NULL)
+			continue;
 		if (!kick_user_iter_more(kick))
 			break;
 	}
