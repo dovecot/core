@@ -55,8 +55,7 @@ static void admin_client_reply(struct admin_client *client,
 	array_pop_front(&client->commands);
 }
 
-static void
-admin_client_fail_commands(struct admin_client *client, const char *error)
+void admin_client_fail_commands(struct admin_client *client, const char *error)
 {
 	admin_client_ref(client);
 	timeout_remove(&client->to_failed);

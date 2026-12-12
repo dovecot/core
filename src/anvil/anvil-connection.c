@@ -1113,6 +1113,20 @@ void anvil_connections_init(const char *base_dir,
 				     &anvil_fifo_connections_vfuncs);
 }
 
+void anvil_kicks_stop_iterating(void)
+{
+	struct anvil_cmd_kick *kick, *next;
+
+	for (kick = anvil_kicks; kick != NULL; kick = next) {
+		next = kick->next;
+		if (kick->iter == NULL)
+			continue;
+		connect_limit_iter_deinit(&kick->iter);
+		if (kick->cmd_refcount == 0)
+			kick_user_finished(kick);
+	}
+}
+
 void anvil_connections_deinit(void)
 {
 	connection_list_deinit(&anvil_connections);

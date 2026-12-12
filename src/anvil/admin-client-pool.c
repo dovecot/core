@@ -43,7 +43,16 @@ void admin_client_pool_deinit(struct admin_client_pool **_pool)
 	struct admin_client_pool *pool = *_pool;
 	struct admin_client_ref *client;
 
-	array_foreach_elem(&pool->clients, client) {
+	/* Remove each client from the pool before failing its commands, since
+	   the callbacks may free other idle clients of the pool. */
+	while (array_not_empty(&pool->clients)) {
+		client = array_idx_elem(&pool->clients,
+					array_count(&pool->clients) - 1);
+		array_pop_back(&pool->clients);
+		if (client->refcount > 0) {
+			admin_client_fail_commands(client->client,
+						   "anvil is shutting down");
+		}
 		i_assert(client->refcount == 0);
 		admin_client_unref(&client->client);
 		i_free(client->service);

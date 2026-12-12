@@ -31,6 +31,10 @@ void anvil_get_global_counts(unsigned int *connection_count_r,
 
 void anvil_connections_init(const char *base_dir,
 			    unsigned int max_kick_connections);
+/* Stop the kicks that are paused because of too many commands in flight. The
+   kicks that wait for replies are finished when their commands fail. Must be
+   called before connect_limit_deinit(). */
+void anvil_kicks_stop_iterating(void);
 void anvil_connections_deinit(void);
 
 #endif

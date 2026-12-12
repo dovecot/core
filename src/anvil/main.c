@@ -163,6 +163,7 @@ static void main_deinit(void)
 {
 	io_remove(&log_fdpass_io);
 	penalty_deinit(&penalty);
+	anvil_kicks_stop_iterating();
 	connect_limit_deinit(&connect_limit);
 	admin_client_pool_deinit(&admin_pool);
 	admin_clients_deinit();

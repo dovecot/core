@@ -8,6 +8,8 @@ admin_client_callback_t(const char *reply, const char *error, void *context);
 struct admin_client *
 admin_client_init(const char *base_dir, const char *service, pid_t pid);
 void admin_client_unref(struct admin_client **client);
+/* Call the callbacks of all the pending commands with the error. */
+void admin_client_fail_commands(struct admin_client *client, const char *error);
 
 void admin_client_send_cmd(struct admin_client *client, const char *cmdline,
 			   admin_client_callback_t *callback, void *context);
