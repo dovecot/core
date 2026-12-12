@@ -10,6 +10,7 @@
 #include "iostream.h"
 #include "net.h"
 #include "strescape.h"
+#include "str-sanitize.h"
 #include "llist.h"
 #include "time-util.h"
 #include "connection.h"
@@ -192,7 +193,8 @@ int connection_verify_version(struct connection *conn,
 	if (strcmp(service_name, conn->list->set.service_name_in) != 0) {
 		e_error(conn->event, "Received wrong socket type. "
 			"We want '%s', but received '%s' (wrong socket path?)",
-			conn->list->set.service_name_in, service_name);
+			conn->list->set.service_name_in,
+			str_sanitize(service_name, 256));
 		return -1;
 	}
 
@@ -222,7 +224,7 @@ int connection_handshake_args_default(struct connection *conn,
 	    str_to_uint(args[2], &major_version) < 0 ||
 	    str_to_uint(args[3], &minor_version) < 0) {
 		e_error(conn->event, "didn't reply with a valid VERSION line: %s",
-			t_strarray_join(args, "\t"));
+			str_sanitize(t_strarray_join(args, "\t"), 256));
 		return -1;
 	}
 
