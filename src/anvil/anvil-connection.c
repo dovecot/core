@@ -23,6 +23,7 @@
 
 #include <unistd.h>
 #include <signal.h>
+#include <ctype.h>
 
 #define MAX_INBUF_SIZE 1024
 
@@ -459,6 +460,17 @@ kick_alt_user(struct anvil_connection *conn,
 	kick_user_iter(conn, iter, TRUE);
 }
 
+static bool connect_service_is_valid(const char *service)
+{
+	if (service[0] == '\0')
+		return FALSE;
+	for (const char *p = service; *p != '\0'; p++) {
+		if (*p == '/' || i_iscntrl(*p))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 static int
 anvil_cmd_connect(struct anvil_connection *conn ATTR_UNUSED,
 		  const char *const *args, const char **error_r)
@@ -486,9 +498,9 @@ anvil_cmd_connect(struct anvil_connection *conn ATTR_UNUSED,
 		*error_r = "CONNECT: Invalid ident string";
 		return -1;
 	}
-	if (key.service[0] == '\0' || strchr(key.service, '/') != NULL) {
+	if (!connect_service_is_valid(key.service)) {
 		/* The service name is used in the path of the process's admin
-		   socket. */
+		   socket, and the path is logged. */
 		*error_r = "CONNECT: Invalid service name";
 		return -1;
 	}
