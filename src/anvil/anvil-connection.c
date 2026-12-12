@@ -76,6 +76,9 @@ struct anvil_cmd_kick_target {
 struct anvil_cmd_kick {
 	struct anvil_cmd_kick *prev, *next;
 	struct anvil_connection *conn;
+	/* conn's event is gone once the connection has been destroyed, but
+	   the kick can finish later */
+	struct event *event;
 	struct connect_limit_iter *iter;
 	bool add_conn_guid;
 
@@ -204,6 +207,7 @@ static void kick_user_finished(struct anvil_cmd_kick *kick)
 				   t_strdup_printf("%u\n", kick->kick_count));
 	}
 	anvil_connection_unref(&kick->conn);
+	event_unref(&kick->event);
 	DLLIST_REMOVE(&anvil_kicks, kick);
 	i_free(kick);
 }
@@ -237,7 +241,7 @@ kick_user_callback(const char *reply, const char *error,
 	else if (reply[0] == '+' && str_to_uint(reply+1, &count) == 0)
 		kick->kick_count += count;
 	else {
-		e_error(kick->conn->conn.event,
+		e_error(kick->event,
 			"Invalid %s %s reply sent to service %s PID %ld: %s",
 			target->kick_type == KICK_TYPE_SIGNAL_WITH_SOCKET ?
 			"KICK-USER-SIGNAL" : "KICK-USER",
@@ -271,7 +275,7 @@ kick_user_with_signal(struct anvil_cmd_kick_target *target, const char *cmd)
 	if (kill(target->pid, SIGTERM) == 0)
 		target->kick->kick_count++;
 	else if (errno != ESRCH) {
-		e_error(target->kick->conn->conn.event, "kill(%ld) failed: %m",
+		e_error(target->kick->event, "kill(%ld) failed: %m",
 			(long)target->pid);
 	}
 }
@@ -303,8 +307,7 @@ static bool kick_user_iter_more(struct anvil_cmd_kick *kick)
 			if (kill(result.pid, SIGTERM) == 0)
 				kick->kick_count++;
 			else if (errno != ESRCH) {
-				e_error(kick->conn->conn.event,
-					"kill(%ld) failed: %m",
+				e_error(kick->event, "kill(%ld) failed: %m",
 					(long)result.pid);
 			}
 			break;
@@ -358,6 +361,7 @@ kick_user_iter(struct anvil_connection *conn, struct connect_limit_iter *iter,
 
 	kick = i_new(struct anvil_cmd_kick, 1);
 	kick->conn = conn;
+	kick->event = event_ref(conn->conn.event);
 	kick->iter = iter;
 	kick->add_conn_guid = add_conn_guid;
 	kick->prev_pid = (pid_t)-1;
