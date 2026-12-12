@@ -334,6 +334,74 @@ kick_user_with_signal(struct anvil_cmd_kick_target *target, const char *cmd)
 	}
 }
 
+static void
+kick_user_iter_result(struct anvil_cmd_kick *kick,
+		      const struct connect_limit_iter_result *result,
+		      string_t *cmd)
+{
+	switch (result->kick_type) {
+	case KICK_TYPE_NONE:
+		break;
+	case KICK_TYPE_SIGNAL:
+		if (kick->prev_pid == result->pid) {
+			/* Already killed this pid. Note that the results are
+			   sorted by pid and kick_type is the same for all
+			   sessions within the process. */
+			break;
+		}
+		if (!kick_pid_is_master_child(kick, result->pid,
+					      result->service))
+			break;
+		if (kill(result->pid, SIGTERM) == 0)
+			kick->kick_count++;
+		else if (errno != ESRCH) {
+			e_error(kick->event, "kill(%ld) failed: %m",
+				(long)result->pid);
+		}
+		break;
+	case KICK_TYPE_ADMIN_SOCKET:
+	case KICK_TYPE_SIGNAL_WITH_SOCKET:
+		if (result->kick_type == KICK_TYPE_SIGNAL_WITH_SOCKET &&
+		    !kick_pid_is_master_child(kick, result->pid,
+					      result->service)) {
+			/* Don't connect to the admin socket either. The
+			   process can't be trusted to be a real Dovecot
+			   service. */
+			break;
+		}
+		str_truncate(cmd, 0);
+		if (result->kick_type == KICK_TYPE_SIGNAL_WITH_SOCKET)
+			str_append(cmd, "KICK-USER-SIGNAL\t");
+		else
+			str_append(cmd, "KICK-USER\t");
+		str_append_tabescaped(cmd, result->username);
+		if (!guid_128_is_empty(result->conn_guid) &&
+		    kick->add_conn_guid) {
+			str_append_c(cmd, '\t');
+			str_append_tabescaped(cmd,
+				guid_128_to_string(result->conn_guid));
+		}
+
+		struct anvil_cmd_kick_target *target =
+			i_new(struct anvil_cmd_kick_target, 1);
+		target->kick = kick;
+		target->username = i_strdup(result->username);
+		target->service = i_strdup(result->service);
+		target->pid = result->pid;
+		target->kick_type = result->kick_type;
+
+		anvil_global_kick_count++;
+		kick->cmd_refcount++;
+		if (result->kick_type == KICK_TYPE_SIGNAL_WITH_SOCKET)
+			kick_user_with_signal(target, str_c(cmd));
+		else {
+			admin_cmd_send(result->service, result->pid,
+				       str_c(cmd), kick_user_callback, target);
+		}
+		break;
+	}
+}
+
 static bool kick_user_iter_more(struct anvil_cmd_kick *kick)
 {
 	struct connect_limit_iter_result result;
@@ -350,69 +418,7 @@ static bool kick_user_iter_more(struct anvil_cmd_kick *kick)
 		if (!connect_limit_iter_next(kick->iter, &result))
 			break;
 
-		switch (result.kick_type) {
-		case KICK_TYPE_NONE:
-			break;
-		case KICK_TYPE_SIGNAL:
-			if (kick->prev_pid == result.pid) {
-				/* Already killed this pid. Note that the
-				   results are sorted by pid and kick_type
-				   is the same for all sessions within the
-				   process. */
-				break;
-			}
-			if (!kick_pid_is_master_child(kick, result.pid,
-						      result.service))
-				break;
-			if (kill(result.pid, SIGTERM) == 0)
-				kick->kick_count++;
-			else if (errno != ESRCH) {
-				e_error(kick->event, "kill(%ld) failed: %m",
-					(long)result.pid);
-			}
-			break;
-		case KICK_TYPE_ADMIN_SOCKET:
-		case KICK_TYPE_SIGNAL_WITH_SOCKET:
-			if (result.kick_type == KICK_TYPE_SIGNAL_WITH_SOCKET &&
-			    !kick_pid_is_master_child(kick, result.pid,
-						      result.service)) {
-				/* Don't connect to the admin socket either.
-				   The process can't be trusted to be a real
-				   Dovecot service. */
-				break;
-			}
-			str_truncate(cmd, 0);
-			if (result.kick_type == KICK_TYPE_SIGNAL_WITH_SOCKET)
-				str_append(cmd, "KICK-USER-SIGNAL\t");
-			else
-				str_append(cmd, "KICK-USER\t");
-			str_append_tabescaped(cmd, result.username);
-			if (!guid_128_is_empty(result.conn_guid) &&
-			    kick->add_conn_guid) {
-				str_append_c(cmd, '\t');
-				str_append_tabescaped(cmd,
-					guid_128_to_string(result.conn_guid));
-			}
-
-			struct anvil_cmd_kick_target *target =
-				i_new(struct anvil_cmd_kick_target, 1);
-			target->kick = kick;
-			target->username = i_strdup(result.username);
-			target->service = i_strdup(result.service);
-			target->pid = result.pid;
-			target->kick_type = result.kick_type;
-
-			anvil_global_kick_count++;
-			kick->cmd_refcount++;
-			if (result.kick_type == KICK_TYPE_SIGNAL_WITH_SOCKET)
-				kick_user_with_signal(target, str_c(cmd));
-			else {
-				admin_cmd_send(result.service, result.pid,
-					       str_c(cmd),
-					       kick_user_callback, target);
-			}
-			break;
-		}
+		kick_user_iter_result(kick, &result, cmd);
 		kick->prev_pid = result.pid;
 	}
 	connect_limit_iter_deinit(&kick->iter);
