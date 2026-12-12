@@ -4,6 +4,7 @@
 #include "array.h"
 #include "connection.h"
 #include "ostream.h"
+#include "str-sanitize.h"
 #include "admin-client.h"
 
 struct admin_client_command {
@@ -121,7 +122,8 @@ void admin_client_send_cmd(struct admin_client *client, const char *cmdline,
 	cmd->callback = callback;
 	cmd->context = context;
 
-	e_debug(client->conn.event, "Sending admin command: %s", cmdline);
+	e_debug(client->conn.event, "Sending admin command: %s",
+		str_sanitize(cmdline, 256));
 
 	if (client->conn.disconnected && client->conn.to == NULL) {
 		if (connection_client_connect_async(&client->conn) < 0)
@@ -149,7 +151,8 @@ admin_client_input_line(struct connection *conn, const char *line)
 		return connection_input_line_default(conn, line);
 
 	if (array_count(&client->commands) == 0) {
-		e_error(conn->event, "Unexpected input: %s", line);
+		e_error(conn->event, "Unexpected input: %s",
+			str_sanitize(line, 256));
 		return -1;
 	}
 	admin_client_ref(client);

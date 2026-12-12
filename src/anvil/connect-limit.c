@@ -426,8 +426,10 @@ void connect_limit_connect(struct connect_limit *limit, pid_t pid,
 			"ip=%s -> %s, dest_ip=%s -> %s)",
 			guid_128_to_string(conn_guid),
 			dec2str(session->process->pid), dec2str(pid),
-			session->userip->username, key->username,
-			session->service, key->service,
+			str_sanitize(session->userip->username, 256),
+			str_sanitize(key->username, 256),
+			str_sanitize(session->service, 256),
+			str_sanitize(key->service, 256),
 			net_ip2addr(&session->userip->ip), net_ip2addr(&key->ip),
 			net_ip2addr(&session->dest_ip), net_ip2addr(dest_ip));
 		return;
@@ -552,7 +554,8 @@ void connect_limit_disconnect(struct connect_limit *limit, pid_t pid,
 	    strcmp(key->service, session->service) != 0) {
 		i_error("connect limit: disconnection for unknown "
 			"(pid=%s, user=%s, service=%s, ip=%s, conn_guid=%s)",
-			dec2str(pid), key->username, key->service,
+			dec2str(pid), str_sanitize(key->username, 256),
+			str_sanitize(key->service, 256),
 			net_ip2addr(&key->ip), guid_128_to_string(conn_guid));
 		return;
 	}

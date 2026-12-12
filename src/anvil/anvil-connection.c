@@ -195,7 +195,7 @@ static void anvil_cmd_input(struct anvil_connection *conn)
 		if (array_count(&conn->commands) == 0) {
 			e_error(conn->conn.event,
 				"Unexpected input from command channel: %s",
-				line);
+				str_sanitize(line, 256));
 		} else {
 			anvil_connection_cmd_reply(conn, line, NULL);
 		}
@@ -252,8 +252,9 @@ kick_user_callback(const char *reply, const char *error,
 			"Invalid %s %s reply sent to service %s PID %ld: %s",
 			target->kick_type == KICK_TYPE_SIGNAL_WITH_SOCKET ?
 			"KICK-USER-SIGNAL" : "KICK-USER",
-			target->username, target->service,
-			(long)target->pid, reply);
+			str_sanitize(target->username, 256),
+			str_sanitize(target->service, 256),
+			(long)target->pid, str_sanitize(reply, 256));
 	}
 
 	admin_client_unref(&target->client);
@@ -289,7 +290,8 @@ kick_pid_is_master_child(struct anvil_cmd_kick *kick, pid_t pid,
 	if (pid == getpid()) {
 		e_error(kick->event,
 			"Not sending kick signal to service %s PID %ld: "
-			"It is anvil itself", service, (long)pid);
+			"It is anvil itself",
+			str_sanitize(service, 256), (long)pid);
 		return FALSE;
 	}
 	ret = process_parent_pid_get(pid, &ppid, &error);
@@ -297,7 +299,7 @@ kick_pid_is_master_child(struct anvil_cmd_kick *kick, pid_t pid,
 		e_error(kick->event,
 			"Not sending kick signal to service %s PID %ld: "
 			"Failed to get its parent PID: %s",
-			service, (long)pid, error);
+			str_sanitize(service, 256), (long)pid, error);
 	} else if (ret == 0) {
 		/* The process has already exited. This is the same as
 		   kill() returning ESRCH, so it isn't logged. */
@@ -305,7 +307,8 @@ kick_pid_is_master_child(struct anvil_cmd_kick *kick, pid_t pid,
 		e_error(kick->event,
 			"Not sending kick signal to service %s PID %ld: "
 			"Its parent PID %ld isn't master PID %ld",
-			service, (long)pid, (long)ppid, (long)anvil_master_pid);
+			str_sanitize(service, 256), (long)pid,
+			(long)ppid, (long)anvil_master_pid);
 	} else {
 		kick->checked_pid_ok = TRUE;
 	}
@@ -780,8 +783,13 @@ anvil_connection_handshake(struct anvil_connection *conn,
 	}
 
 	conn->service = i_strdup(args[0]);
-	if (args[1] == NULL || str_to_pid(args[1], &pid) < 0) {
-		e_error(conn->conn.event, "Invalid handshake pid: %s", args[1]);
+	if (args[1] == NULL) {
+		e_error(conn->conn.event, "Missing handshake pid");
+		return -1;
+	}
+	if (str_to_pid(args[1], &pid) < 0) {
+		e_error(conn->conn.event, "Invalid handshake pid: %s",
+			str_sanitize(args[1], 256));
 		return -1;
 	}
 	if (pid != conn->conn.remote_pid &&
@@ -828,7 +836,7 @@ anvil_connection_handshake(struct anvil_connection *conn,
 		e_warning(conn->conn.event,
 			  "Handshake with duplicate service=%s pid=%ld - "
 			  "replacing the old connection",
-			  key.service, (long)key.pid);
+			  str_sanitize(key.service, 256), (long)key.pid);
 		hash_table_remove(anvil_connections_hash, hash_key);
 		i_assert(hash_conn->added_to_hash);
 		hash_conn->added_to_hash = FALSE;
@@ -853,7 +861,8 @@ anvil_connection_input_line(struct connection *_conn, const char *line)
 				ANVIL_CLIENT_PROTOCOL_MAJOR_VERSION)) {
 			e_error(_conn->event,
 				"Anvil client not compatible with this server "
-				"(mixed old and new binaries?) %s", line);
+				"(mixed old and new binaries?) %s",
+				str_sanitize(line, 256));
 			return -1;
 		}
 		conn->conn.version_received = TRUE;
@@ -875,7 +884,7 @@ anvil_connection_input_line(struct connection *_conn, const char *line)
 
 	if (anvil_connection_request(conn, args, &error) < 0) {
 		e_error(_conn->event, "Anvil client input error: %s: %s",
-			error, line);
+			error, str_sanitize(line, 256));
 		return -1;
 	}
 	return 1;
