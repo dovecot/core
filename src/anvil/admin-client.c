@@ -123,9 +123,14 @@ void admin_client_send_cmd(struct admin_client *client, const char *cmdline,
 
 	e_debug(client->conn.event, "Sending admin command: %s", cmdline);
 
-	if (client->conn.disconnected) {
+	if (client->conn.disconnected && client->conn.to == NULL) {
 		if (connection_client_connect_async(&client->conn) < 0)
 			return;
+	}
+	if (client->conn.disconnected) {
+		/* The connect has failed and destroy() is about to fail this
+		   command too. */
+		return;
 	}
 	const struct const_iovec iov[] = {
 		{ cmdline, strlen(cmdline) },
