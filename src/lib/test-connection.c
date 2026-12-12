@@ -877,6 +877,46 @@ static void test_connection_output_throttle(void)
 
 /* END OUTPUT THROTTLE TEST */
 
+/* BEGIN DEINIT AFTER FAILED ASYNC CONNECT TEST */
+
+static void
+test_connection_async_failed_client_connected(struct connection *conn ATTR_UNUSED,
+					      bool success ATTR_UNUSED)
+{
+	/* Never called, because the I/O loop isn't run. It is required by
+	   connection_client_connect_async(). */
+}
+
+static const struct connection_vfuncs async_failed_v =
+{
+	.client_connected = test_connection_async_failed_client_connected,
+	.destroy = test_connection_simple_destroy,
+};
+
+static void test_connection_deinit_async_connect_failed(void)
+{
+	test_begin("connection deinit after failed async connect");
+
+	struct ioloop *loop = io_loop_create();
+	struct connection_list *clients =
+		connection_list_init(&client_set, &async_failed_v);
+	struct connection *conn = i_new(struct connection, 1);
+
+	connection_init_client_unix(clients, conn,
+				    "test-connection-nonexistent.sock");
+	test_assert(connection_client_connect_async(conn) < 0);
+	/* The delayed failure callback must not be left behind. The I/O loop
+	   warns about leaked timeouts when it is destroyed. */
+	connection_deinit(conn);
+	i_free(conn);
+	connection_list_deinit(&clients);
+	io_loop_destroy(&loop);
+
+	test_end();
+}
+
+/* END DEINIT AFTER FAILED ASYNC CONNECT TEST */
+
 void test_connection(void)
 {
 	test_connection_simple();
@@ -895,4 +935,5 @@ void test_connection(void)
 	test_connection_no_version();
 	test_connection_is_valid_dns_name();
 	test_connection_output_throttle();
+	test_connection_deinit_async_connect_failed();
 }

@@ -952,6 +952,9 @@ void connection_deinit(struct connection *conn)
 	DLLIST_REMOVE(&conn->list->connections, conn);
 
 	connection_disconnect(conn);
+	/* A failed connection_client_connect_async() leaves a timeout on a
+	   disconnected connection. */
+	timeout_remove(&conn->to);
 	i_stream_destroy(&conn->input);
 	o_stream_destroy(&conn->output);
 	i_free(conn->base_name);
