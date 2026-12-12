@@ -661,6 +661,39 @@ int base64_decode_more(struct base64_decoder *dec,
 	}
 
 	for (; !dec->seen_padding && src_pos < src_size; src_pos++) {
+		if (dec->sub_pos == 0) {
+			/* Fast path: decode whole quanta of four valid
+			   characters at once. Anything else (whitespace,
+			   padding, invalid input, a nearly full buffer) is
+			   left to the loop below. */
+			size_t quanta = I_MIN(dst_avail / 3,
+					      (src_size - src_pos) / 4);
+			unsigned char *out_start, *out;
+
+			if (quanta > 0) {
+				out_start = out = buffer_append_space_unsafe(
+					dest, quanta * 3);
+				for (; quanta > 0; quanta--) {
+					unsigned char d0 = b64->decmap[src_c[src_pos]];
+					unsigned char d1 = b64->decmap[src_c[src_pos + 1]];
+					unsigned char d2 = b64->decmap[src_c[src_pos + 2]];
+					unsigned char d3 = b64->decmap[src_c[src_pos + 3]];
+
+					if (((d0 | d1 | d2 | d3) & 0x80) != 0)
+						break;
+					*out++ = (d0 << 2) | (d1 >> 4);
+					*out++ = (d1 << 4) | (d2 >> 2);
+					*out++ = (d2 << 6) | d3;
+					src_pos += 4;
+				}
+				/* give back the space we didn't use */
+				buffer_set_used_size(dest,
+					buffer_get_used_size(dest) - quanta * 3);
+				dst_avail -= out - out_start;
+			}
+			if (src_pos >= src_size)
+				break;
+		}
 		unsigned char in = src_c[src_pos];
 		unsigned char dm = b64->decmap[in];
 
