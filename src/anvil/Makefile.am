@@ -26,7 +26,8 @@ anvil_SOURCES = \
 	anvil-connection.c \
 	anvil-settings.c \
 	connect-limit.c \
-	penalty.c
+	penalty.c \
+	process-parent.c
 
 noinst_HEADERS = \
 	admin-client.h \
@@ -34,11 +35,13 @@ noinst_HEADERS = \
 	anvil-connection.h \
 	common.h \
 	connect-limit.h \
-	penalty.h
+	penalty.h \
+	process-parent.h
 
 test_programs = \
 	test-connect-limit \
-	test-penalty
+	test-penalty \
+	test-process-parent
 
 test_libs = \
 	../lib-test/libtest.la \
@@ -51,3 +54,7 @@ test_connect_limit_DEPENDENCIES = $(pkglibexec_PROGRAMS) $(test_libs)
 test_penalty_SOURCES = test-penalty.c
 test_penalty_LDADD = penalty.o $(test_libs)
 test_penalty_DEPENDENCIES = $(pkglibexec_PROGRAMS) $(test_libs)
+
+test_process_parent_SOURCES = test-process-parent.c
+test_process_parent_LDADD = process-parent.o $(test_libs)
+test_process_parent_DEPENDENCIES = $(pkglibexec_PROGRAMS) $(test_libs)

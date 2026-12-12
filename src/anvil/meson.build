@@ -4,6 +4,7 @@ anvil = executable(
   'anvil-connection.c',
   'connect-limit.c',
   'penalty.c',
+  'process-parent.c',
   'admin-client-pool.c',
   'anvil-settings.c',
   'main.c',
@@ -14,6 +15,7 @@ anvil = executable(
     'common.h',
     'connect-limit.h',
     'penalty.h',
+    'process-parent.h',
   ],
   dependencies: dep_dovecot,
   install: true,
@@ -24,6 +26,7 @@ anvil = executable(
 tests = [
   {'name': 'connect-limit', 'extra-objects': 'connect-limit.c' },
   {'name': 'penalty',       'extra-objects': 'penalty.c'       },
+  {'name': 'process-parent', 'extra-objects': 'process-parent.c' },
 ]
 
 foreach test : tests

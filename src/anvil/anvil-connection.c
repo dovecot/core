@@ -18,6 +18,7 @@
 #include "connect-limit.h"
 #include "penalty.h"
 #include "admin-client.h"
+#include "process-parent.h"
 #include "anvil-connection.h"
 
 #include <unistd.h>
@@ -83,6 +84,10 @@ struct anvil_cmd_kick {
 	bool add_conn_guid;
 
 	pid_t prev_pid;
+	/* Result of the last kick_pid_is_master_child() check in the current
+	   kick_user_iter_more() call */
+	pid_t checked_pid;
+	bool checked_pid_ok;
 	int cmd_refcount;
 	unsigned int kick_count;
 };
@@ -264,6 +269,49 @@ kick_user_callback(const char *reply, const char *error,
 	i_free(target);
 }
 
+static bool
+kick_pid_is_master_child(struct anvil_cmd_kick *kick, pid_t pid,
+			 const char *service)
+{
+	const char *error;
+	pid_t ppid;
+	int ret;
+
+	/* The PID and service come from the FIFO, which any process in the
+	   service can write to. Never signal a process that isn't a child of
+	   master. The results are sorted by PID, so each PID is checked and
+	   logged only once per call. */
+	if (kick->checked_pid == pid)
+		return kick->checked_pid_ok;
+	kick->checked_pid = pid;
+	kick->checked_pid_ok = FALSE;
+
+	if (pid == getpid()) {
+		e_error(kick->event,
+			"Not sending kick signal to service %s PID %ld: "
+			"It is anvil itself", service, (long)pid);
+		return FALSE;
+	}
+	ret = process_parent_pid_get(pid, &ppid, &error);
+	if (ret < 0) {
+		e_error(kick->event,
+			"Not sending kick signal to service %s PID %ld: "
+			"Failed to get its parent PID: %s",
+			service, (long)pid, error);
+	} else if (ret == 0) {
+		/* The process has already exited. This is the same as
+		   kill() returning ESRCH, so it isn't logged. */
+	} else if (ppid != anvil_master_pid) {
+		e_error(kick->event,
+			"Not sending kick signal to service %s PID %ld: "
+			"Its parent PID %ld isn't master PID %ld",
+			service, (long)pid, (long)ppid, (long)anvil_master_pid);
+	} else {
+		kick->checked_pid_ok = TRUE;
+	}
+	return kick->checked_pid_ok;
+}
+
 static void
 kick_user_with_signal(struct anvil_cmd_kick_target *target, const char *cmd)
 {
@@ -287,6 +335,9 @@ static bool kick_user_iter_more(struct anvil_cmd_kick *kick)
 	struct connect_limit_iter_result result;
 	string_t *cmd = t_str_new(128);
 
+	/* The kick may have been paused. Check the PID again, since the old
+	   result can be arbitrarily old. */
+	kick->checked_pid = 0;
 	for (;;) {
 		if (anvil_global_kick_count >= anvil_max_kick_connections) {
 			/* Continue after some of the kicks have finished */
@@ -306,6 +357,9 @@ static bool kick_user_iter_more(struct anvil_cmd_kick *kick)
 				   process. */
 				break;
 			}
+			if (!kick_pid_is_master_child(kick, result.pid,
+						      result.service))
+				break;
 			if (kill(result.pid, SIGTERM) == 0)
 				kick->kick_count++;
 			else if (errno != ESRCH) {
@@ -315,6 +369,14 @@ static bool kick_user_iter_more(struct anvil_cmd_kick *kick)
 			break;
 		case KICK_TYPE_ADMIN_SOCKET:
 		case KICK_TYPE_SIGNAL_WITH_SOCKET:
+			if (result.kick_type == KICK_TYPE_SIGNAL_WITH_SOCKET &&
+			    !kick_pid_is_master_child(kick, result.pid,
+						      result.service)) {
+				/* Don't connect to the admin socket either.
+				   The process can't be trusted to be a real
+				   Dovecot service. */
+				break;
+			}
 			str_truncate(cmd, 0);
 			if (result.kick_type == KICK_TYPE_SIGNAL_WITH_SOCKET)
 				str_append(cmd, "KICK-USER-SIGNAL\t");

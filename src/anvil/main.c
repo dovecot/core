@@ -24,6 +24,7 @@
 struct connect_limit *connect_limit;
 struct penalty *penalty;
 bool anvil_restarted;
+pid_t anvil_master_pid;
 
 static bool verbose_proctitle = FALSE;
 static struct io *log_fdpass_io;
@@ -145,6 +146,7 @@ static void main_init(void)
 	/* delay dying until all of our clients are gone */
 	master_service_set_die_with_master(master_service, FALSE);
 
+	anvil_master_pid = getppid();
 	verbose_proctitle = set->verbose_proctitle;
 	anvil_restarted = getenv("ANVIL_RESTARTED") != NULL;
 	anvil_connections_init(set->base_dir, ANVIL_CLIENT_POOL_MAX_CONNECTIONS);

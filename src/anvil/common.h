@@ -10,6 +10,9 @@ admin_cmd_callback_t(const char *reply, const char *error, void *context);
 extern struct connect_limit *connect_limit;
 extern struct penalty *penalty;
 extern bool anvil_restarted;
+/* PID of master at anvil's startup. Not getppid(), which changes to another
+   process when master dies. */
+extern pid_t anvil_master_pid;
 
 void anvil_refresh_proctitle_delayed(void);
 
