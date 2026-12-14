@@ -18,6 +18,17 @@ if test "x$SRTEMP" = x; then
   exit 1
 fi
 
+function cleanup {
+  if [ $keep_temp = 0 ]; then
+    echo "Removing temp files at $SRTEMP ..."
+    rm -rf "$SRTEMP"
+  else
+    echo "Temp files remains untouched at $SRTEMP ..."
+  fi
+}
+
+trap cleanup EXIT
+
 while (( "$#" )); do
   case "$1" in
     -D|--destdir)
@@ -118,6 +129,8 @@ while (( "$#" )); do
       echo -e "\t-c, --config\t\tSpecify the root configuration file of dovecot."
       echo -e "\t-o, --core\t\tInclude an specific core file along with its dependencies."
       echo -e "\t-k, --keeptemp\t\tDo not remove temp files at the end."
+      trap - EXIT
+      rm -rf "$SRTEMP"
       exit 0
       ;;
 
@@ -223,16 +236,5 @@ cd $SRTEMP
 
 echo "Creating archive ..."
 tar -czf "$target" --dereference $copy_files *
-
-function cleanup {
-  if [ $keep_temp = 0 ]; then
-    echo "Removing temp files at $SRTEMP ..."
-    rm -rf $SRTEMP
-  else
-    echo "Temp files remains untouched at $SRTEMP ..."
-  fi
-}
-
-trap cleanup EXIT
 
 echo "All done! Please report file $target"
