@@ -97,7 +97,7 @@ void str_sanitize_append(string_t *dest, const char *src, size_t max_bytes)
 void str_sanitize_append_utf8(string_t *dest, const char *src,
 			      uintmax_t max_cps)
 {
-	size_t last_pos = 0;
+	size_t last_pos = str_len(dest);
 	unichar_t chr;
 	uintmax_t c;
 	size_t i;
