@@ -81,10 +81,23 @@ while (( "$#" )); do
           echo "$binary not readable"
           exit 1
         fi
-        binary_info=$(file "$binary")
-        if echo "$binary_info" | grep "core file.*execfn: '" >/dev/null; then
-          # no binary specified - detect it
-          binary=$(echo "$binary_info" | sed "s;^.*execfn: '\([^\']\+\)'.*$;\1;")
+        binary_info=$(file -b "$binary")
+        if echo "$binary_info" | grep "core file" >/dev/null; then
+          # no binary specified - detect it from the AT_EXECFN auxv entry
+          execfn_addr=$($gdb -batch -nx -c "$2" -ex "info auxv" 2>/dev/null |
+                        awk '$2 == "AT_EXECFN" { for (i = 3; i <= NF; i++) if ($i ~ /^0x[0-9a-fA-F]+$/) { print $i; exit } }')
+          if [ "$execfn_addr" = "" ]; then
+            echo "Could not detect binary path from core file $2, specify it explicitly"
+            exit 1
+          fi
+          # info auxv escapes the string, so let gdb print the raw bytes
+          binary=$($gdb -batch -nx -c "$2" \
+                     -ex "printf \"EXECFN:%s\\n\", (char *)$execfn_addr" 2>/dev/null |
+                   sed -n 's/^EXECFN://p' | head -n 1)
+          if [ "$binary" = "" ]; then
+            echo "Could not detect binary path from core file $2, specify it explicitly"
+            exit 1
+          fi
           if ! [ -r "$binary" ]; then
             echo "Detected binary path '$binary' from core file, but it is not readable"
             exit 1
