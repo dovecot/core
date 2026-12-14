@@ -114,6 +114,7 @@ void str_sanitize_append_utf8(string_t *dest, const char *src,
 			/* invalid UTF-8 */
 			str_append(dest, UNICODE_REPLACEMENT_CHAR_UTF8);
 			i++;
+			c++;
 			continue;
 		}
 		if (i_iscntrl(src[i]))
