@@ -98,13 +98,15 @@ static struct mail_index_ext_header *
 get_ext_header(struct mail_index_map *map, const struct mail_index_ext *ext)
 {
 	struct mail_index_ext_header *ext_hdr;
+	size_t hdr_size, name_len = strlen(ext->name);
 	void *hdr_base;
 
 	/* do some kludgy jumping to get to it. */
-	hdr_base = buffer_get_modifiable_data(map->hdr_copy_buf, NULL);
+	hdr_base = buffer_get_modifiable_data(map->hdr_copy_buf, &hdr_size);
+	i_assert(ext->ext_offset <= hdr_size &&
+		 sizeof(*ext_hdr) + name_len <= hdr_size - ext->ext_offset);
 	ext_hdr = PTR_OFFSET(hdr_base, ext->ext_offset);
-	i_assert(memcmp((char *)(ext_hdr + 1),
-			ext->name, strlen(ext->name)) == 0);
+	i_assert(memcmp((char *)(ext_hdr + 1), ext->name, name_len) == 0);
 	return ext_hdr;
 }
 
