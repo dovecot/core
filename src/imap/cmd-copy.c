@@ -299,6 +299,11 @@ static bool cmd_copy_full(struct client_command_context *cmd, bool move)
 
 	if (!client_verify_open_mailbox(cmd))
 		return TRUE;
+	if (move && client->mailbox_examined) {
+		client_send_tagline(cmd, "NO ["IMAP_RESP_CODE_READONLY"] "
+				    "Mailbox is read-only.");
+		return TRUE;
+	}
 
 	/* First convert the message set to sequences. This way nonexistent
 	   UIDs are dropped. */
