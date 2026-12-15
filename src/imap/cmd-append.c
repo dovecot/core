@@ -403,10 +403,13 @@ static bool catenate_args_can_stop(struct cmd_append_context *ctx,
 		if (ctx->utf8_accept && imap_arg_atom_equals(args, "UTF8")) {
 			const struct imap_arg *list_args;
 
-			if (!imap_arg_get_list(++args, &list_args))
-				return FALSE;
-			if (args->type == IMAP_ARG_LITERAL_SIZE ||
-			    args->type == IMAP_ARG_LITERAL_SIZE_NONSYNC)
+			if (!imap_arg_get_list(++args, &list_args)) {
+				/* not a list - error, handle it later. EOL
+				   is no wait state: the list is closed. */
+				return TRUE;
+			}
+			if (list_args->type == IMAP_ARG_LITERAL_SIZE ||
+			    list_args->type == IMAP_ARG_LITERAL_SIZE_NONSYNC)
 				return TRUE;
 			args++;
 			continue;
