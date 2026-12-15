@@ -1606,7 +1606,8 @@ void client_input(struct client *client)
 		cmd = client->input_lock != NULL ? client->input_lock :
 			client_command_new(client);
 		cmd->param_error = TRUE;
-		client_send_command_error(cmd, "Too long argument.");
+		if (!cmd->tagline_sent)
+			client_send_command_error(cmd, "Too long argument.");
 		client_command_free(&cmd);
 
 		/* We may have delayed syncing previous commands to handle this
