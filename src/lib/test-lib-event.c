@@ -2,6 +2,7 @@
 
 #include "test-lib.h"
 #include "array.h"
+#include "lib-event-private.h"
 
 static void test_event_fields(void)
 {
@@ -87,6 +88,52 @@ static void test_event_strlist(void)
 	test_end();
 }
 
+static bool test_user_cpu_usecs_sent, test_user_cpu_usecs_found;
+
+static bool
+test_event_user_cpu_usecs_callback(struct event *event,
+				   enum event_callback_type type,
+				   struct failure_context *ctx ATTR_UNUSED,
+				   const char *fmt ATTR_UNUSED,
+				   va_list args ATTR_UNUSED)
+{
+	if (type != EVENT_CALLBACK_TYPE_SEND)
+		return TRUE;
+
+	test_user_cpu_usecs_sent = TRUE;
+	test_user_cpu_usecs_found =
+		event_find_field_nonrecursive(event, "user_cpu_usecs") != NULL;
+	/* don't log the event */
+	return FALSE;
+}
+
+static void test_event_user_cpu_usecs(void)
+{
+	test_begin("event user_cpu_usecs");
+	event_register_callback(test_event_user_cpu_usecs_callback);
+	struct event *event = event_create(NULL);
+
+	e_info(event, "not enabled");
+	test_assert(test_user_cpu_usecs_sent && !test_user_cpu_usecs_found);
+
+	/* The process may not have used any CPU time yet when
+	   user_cpu_usecs is enabled. */
+	event_enable_user_cpu_usecs(event);
+	i_zero(&event->ru_last);
+
+	test_user_cpu_usecs_sent = FALSE;
+	e_info(event_create_passthrough(event)->event(), "passthrough");
+	test_assert(test_user_cpu_usecs_sent && test_user_cpu_usecs_found);
+
+	test_user_cpu_usecs_sent = FALSE;
+	e_info(event, "enabled");
+	test_assert(test_user_cpu_usecs_sent && test_user_cpu_usecs_found);
+
+	event_unref(&event);
+	event_unregister_callback(test_event_user_cpu_usecs_callback);
+	test_end();
+}
+
 static void test_lib_event_reason_code(void)
 {
 	test_begin("event reason codes");
@@ -101,6 +148,7 @@ void test_lib_event(void)
 {
 	test_event_fields();
 	test_event_strlist();
+	test_event_user_cpu_usecs();
 	test_lib_event_reason_code();
 }
 
