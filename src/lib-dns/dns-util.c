@@ -18,13 +18,14 @@ int dns_ncompare(const char *a, const char *b, size_t n)
 	if (a == NULL && b != NULL) return 1;
 	if (a != NULL && b == NULL) return -1;
 
-	for(size_t i = 0; i < n &&
-			  *a != '\0' &&
-			  *b != '\0' &&
-			  dns_tolower(*a) == dns_tolower(*b);
-	    i++, a++, b++);
+	for (size_t i = 0; i < n; i++, a++, b++) {
+		unsigned char ca = (unsigned char)dns_tolower(*a);
+		unsigned char cb = (unsigned char)dns_tolower(*b);
 
-	return dns_tolower(*a) - dns_tolower(*b);
+		if (ca != cb || ca == '\0')
+			return (int)ca - (int)cb;
+	}
+	return 0;
 }
 
 int dns_compare(const char *a, const char *b)
@@ -38,29 +39,32 @@ int dns_compare_labels(const char *a, const char *b)
 	if (a == NULL && b != NULL) return 1;
 	if (a != NULL && b == NULL) return -1;
 
-	const char *ptr_a = a + strlen(a);
-	const char *ptr_b = b + strlen(b);
-	const char *label_a = ptr_a, *label_b = ptr_b;
-	int comp = 0;
+	const char *end_a = a + strlen(a);
+	const char *end_b = b + strlen(b);
 
-	while(comp == 0 && ptr_a > a && ptr_b > b) {
+	while (end_a > a && end_b > b) {
 		/* look for start of label, including dot */
-		label_a = strchr_ba(a, ptr_a, '.');
-		label_b = strchr_ba(b, ptr_b, '.');
-		if (ptr_a - label_a != ptr_b - label_b)
-			/* compare labels up to minimum length
-			   but include \0 to make sure that we
-			   don't consider alpha and alphabet
-			   equal */
-			return dns_ncompare(label_a, label_b,
-					   I_MIN(ptr_a - label_a,
-						 ptr_b - label_b)+1);
-		comp = dns_ncompare(label_a, label_b, ptr_a -label_a);
-		ptr_a = label_a - 1;
-		ptr_b = label_b - 1;
+		const char *label_a = strchr_ba(a, end_a - 1, '.');
+		const char *label_b = strchr_ba(b, end_b - 1, '.');
+		size_t len_a = (size_t)(end_a - label_a);
+		size_t len_b = (size_t)(end_b - label_b);
+		size_t min_len = I_MIN(len_a, len_b);
+		int comp = dns_ncompare(label_a, label_b, min_len);
+
+		if (comp != 0)
+			return comp;
+		if (len_a != len_b) {
+			/* compare delimiter/next byte so that e.g.
+			   "alphabet" and "alpha" are not considered equal */
+			return (int)(unsigned char)dns_tolower(label_a[min_len]) -
+			       (int)(unsigned char)dns_tolower(label_b[min_len]);
+		}
+		end_a = label_a;
+		end_b = label_b;
 	}
 
-	return dns_tolower(*label_a) - dns_tolower(*label_b);
+	return (int)(unsigned char)dns_tolower(end_a > a ? *a : '\0') -
+	       (int)(unsigned char)dns_tolower(end_b > b ? *b : '\0');
 }
 
 int dns_match_wildcard(const char *name, const char *mask)

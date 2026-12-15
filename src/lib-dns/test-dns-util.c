@@ -31,6 +31,20 @@ static void test_dns_compare(void)
 		{ "com.alphabet", "com.alpha", 98 },
 		{ "com.com", "com.comcom", -99 },
 	};
+	static const struct {
+		const char *a;
+		const char *b;
+		int sign;
+	} label_tests[] = {
+		{ "a.com", "b.com", -1 },
+		{ "b.com", "a.com", 1 },
+		{ "a.com", "A.COM", 0 },
+		{ "a.com", "x.a.com", 1 },
+		{ "x.a.com", "a.com", -1 },
+		{ ".com", ".com", 0 },
+		{ ".com", "a.com", -1 },
+		{ "a.com", ".com", 1 },
+	};
 
 	test_begin("test_dns_compare");
 
@@ -38,6 +52,42 @@ static void test_dns_compare(void)
 		test_assert_idx(dns_compare(tests[i].a, tests[i].b) == tests[i].res, i);
 		test_assert_idx(dns_compare_labels(tests[i].a, tests[i].b) == tests[i].res, i);
 	}
+	for (size_t i = 0; i < N_ELEMENTS(label_tests); i++) {
+		int res = dns_compare_labels(label_tests[i].a, label_tests[i].b);
+		if (label_tests[i].sign < 0)
+			test_assert_idx(res < 0, i);
+		else if (label_tests[i].sign > 0)
+			test_assert_idx(res > 0, i);
+		else
+			test_assert_idx(res == 0, i);
+	}
+
+	test_end();
+}
+
+static void test_dns_ncompare(void)
+{
+	char *buf_a, *buf_b;
+
+	test_begin("test_dns_ncompare");
+
+	test_assert(dns_ncompare("abc", "xyz", 0) == 0);
+	test_assert(dns_ncompare("abc", "abd", 2) == 0);
+	test_assert(dns_ncompare("AbC", "aBd", 2) == 0);
+	test_assert(dns_ncompare("abc", "abd", 3) < 0);
+	test_assert(dns_ncompare("abd", "abc", 3) > 0);
+	test_assert(dns_ncompare("ab", "abc", 3) < 0);
+	test_assert(dns_ncompare("abc", "ab", 3) > 0);
+
+	/* Non-NUL-terminated exact-size heap buffers must not be read past n. */
+	buf_a = i_malloc(3);
+	buf_b = i_malloc(3);
+	memcpy(buf_a, "foo", 3);
+	memcpy(buf_b, "FOO", 3);
+	test_assert(dns_ncompare(buf_a, buf_b, 3) == 0);
+	test_assert(dns_ncompare(buf_a, buf_b, 0) == 0);
+	i_free(buf_a);
+	i_free(buf_b);
 
 	test_end();
 }
@@ -116,6 +166,7 @@ static void test_dns_sort(void)
 int main(void) {
 	void (*const test_functions[])(void) = {
 		test_dns_compare,
+		test_dns_ncompare,
 		test_dns_match,
 		test_dns_sort,
 		NULL
