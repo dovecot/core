@@ -922,10 +922,9 @@ static bool cmd_append_args_can_stop(struct cmd_append_context *ctx,
 	if (ctx->utf8_accept &&
 	    imap_arg_atom_equals(args, "UTF8") &&
 	    imap_arg_get_list(&args[1], &list)) {
-		if (list->type == IMAP_ARG_LITERAL_SIZE ||
-		    list->type == IMAP_ARG_LITERAL_SIZE_NONSYNC)
-			return TRUE;
-		*last_literal_r = TRUE;
+		/* a literal size, or an error that cmd_append_start_utf8()
+		   rejects. Neither waits for more input. */
+		return TRUE;
 	}
 	return FALSE;
 }
