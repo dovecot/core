@@ -1252,8 +1252,10 @@ unsigned int imap_clients_kick(const char *user, const guid_128_t conn_guid)
 		next = client->next;
 		if (strcmp(client->state.username, user) == 0 &&
 		    (guid_128_is_empty(conn_guid) ||
-		     guid_128_cmp(client->state.anvil_conn_guid, conn_guid) == 0))
+		     guid_128_cmp(client->state.anvil_conn_guid, conn_guid) == 0)) {
 			imap_client_kick(client, FALSE);
+			count++;
+		}
 	}
 	return count;
 }
