@@ -217,6 +217,16 @@ static int get_tlv(const unsigned char *kvdata, size_t dlen,
 	return 0;
 }
 
+/* Returns the value as a string, or NULL if it contains NUL: p_strndup()
+   would cut it there and hide the rest from any validation. */
+static const char *
+haproxy_tlv_strdup(pool_t pool, const unsigned char *data, size_t len)
+{
+	if (memchr(data, '\0', len) != NULL)
+		return NULL;
+	return p_strndup(pool, data, len);
+}
+
 /* Returns TRUE if the data is valid UTF-8 without control characters. */
 static bool haproxy_cn_is_valid(const unsigned char *data, size_t len)
 {
@@ -316,17 +326,19 @@ int master_service_haproxy_parse_tlv(pool_t pool, struct event *event,
 			conn->haproxy.alpn = kv.len == 0 ? NULL :
 				p_memdup(pool, kv.data, kv.len);
 			break;
-                case PP2_TYPE_AUTHORITY:
-                        /* store hostname somewhere */
-                        conn->haproxy.hostname =
-				p_strndup(pool, kv.data, kv.len);
-			if (!connection_is_valid_dns_name(conn->haproxy.hostname)) {
+                case PP2_TYPE_AUTHORITY: {
+			const char *name =
+				haproxy_tlv_strdup(pool, kv.data, kv.len);
+			if (name == NULL || !connection_is_valid_dns_name(name)) {
 				*error_r = t_strdup_printf(
 						"get_tlv(%d) failed: Invalid characters in value",
 						PP2_TYPE_AUTHORITY);
 				return -1;
 			}
-                        break;
+			/* store hostname somewhere */
+			conn->haproxy.hostname = name;
+			break;
+		}
                 case PP2_TYPE_SSL:
 			if (get_ssl_tlv(kv.data, kv.len, &ssl_kv) < 0) {
 				*error_r = t_strdup_printf("get_ssl_tlv(%zu) failed: "

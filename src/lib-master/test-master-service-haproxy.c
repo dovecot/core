@@ -14,6 +14,8 @@ struct tlv_test {
 	const char *alpn;
 	/* NULL means cert_common_name must be unset, "" that it is empty */
 	const char *cn;
+	/* NULL means hostname must be unset */
+	const char *hostname;
 	/* PP2_CLIENT_SSL is set in the client byte */
 	bool ssl;
 	/* The certificate counts as verified, so the common name sub-TLV is
@@ -37,6 +39,17 @@ static void test_master_service_haproxy_tlv(void)
 		{ .name = "empty alpn followed by alpn",
 		  TLV("\x01\x00\x00" "\x01\x00\x04" "imap"),
 		  .alpn = "imap" },
+		{ .name = "empty authority",
+		  TLV("\x02\x00\x00"),
+		  .ret = -1,
+		  .error = "get_tlv(2) failed: Invalid characters in value" },
+		{ .name = "authority",
+		  TLV("\x02\x00\x09" "a.example"),
+		  .hostname = "a.example" },
+		{ .name = "authority with embedded NUL",
+		  TLV("\x02\x00\x0e" "a.example" "\x00" "junk"),
+		  .ret = -1,
+		  .error = "get_tlv(2) failed: Invalid characters in value" },
 		{ .name = "ssl common name",
 		  TLV("\x20\x00\x0d" "\x07\x00\x00\x00\x00"
 		      "\x22\x00\x05" "alice"),
@@ -165,6 +178,8 @@ static void test_master_service_haproxy_tlv(void)
 				    test->ssl_client_cert, i);
 		test_assert_strcmp_idx(conn.haproxy.cert_common_name,
 				       test->cn, i);
+		test_assert_strcmp_idx(conn.haproxy.hostname,
+				       test->hostname, i);
 		test_assert_strcmp_idx(error, test->error, i);
 
 		event_unref(&event);
