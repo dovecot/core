@@ -160,6 +160,7 @@ static int maildir_handle_uid_insertion(struct maildir_index_sync_context *ctx,
 					const char *filename, uint32_t uid)
 {
 	struct event *event = ctx->mbox->box.event;
+	uint32_t new_uid;
 	int ret;
 
 	if ((uflags & MAILDIR_UIDLIST_REC_FLAG_NONSYNCED) != 0) {
@@ -197,6 +198,13 @@ static int maildir_handle_uid_insertion(struct maildir_index_sync_context *ctx,
 	/* give the new UID to it immediately */
 	maildir_uidlist_sync_finish(ctx->uidlist_sync_ctx);
 
+	if (!maildir_uidlist_get_uid(ctx->mbox->uidlist, filename, &new_uid)) {
+		/* the mail got no UID */
+		e_warning(event, "Expunged message reappeared, but it "
+			  "can't get a new UID (old uid=%u, file=%s)",
+			  uid, filename);
+		return 0;
+	}
 	e_warning(event, "Expunged message reappeared, giving a new UID "
 		  "(old uid=%u, file=%s)%s", uid, filename,
 		  !str_begins_with(filename, "msg.") ?

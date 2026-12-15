@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utime.h>
 
 #define TEST_USERNAME "testuser"
 /* Accessing the storage is slow, so keep the number of corruptions small by
@@ -50,18 +51,28 @@ struct test_storage_corruption_ctx {
 
 static ARRAY(struct test_storage_file) test_files;
 static failure_callback_t *orig_error_callback;
+static char *test_ignored_error;
+static char *test_ignored_warning;
 
 static const char *const test_mailboxes[] = {
 	"Foo", "Foo/Bar", "Foo/Bar/Baz", "Trash", "Archive"
 };
 
-static void
+static void ATTR_FORMAT(2, 0)
 test_ignore_errors_handler(const struct failure_context *ctx,
 			   const char *format, va_list args)
 {
 	/* Corruption is expected to be logged as errors and warnings */
-	if (ctx->type == LOG_TYPE_ERROR || ctx->type == LOG_TYPE_WARNING)
+	if (ctx->type == LOG_TYPE_ERROR) {
+		i_free(test_ignored_error);
+		test_ignored_error = i_strdup_vprintf(format, args);
 		return;
+	}
+	if (ctx->type == LOG_TYPE_WARNING) {
+		i_free(test_ignored_warning);
+		test_ignored_warning = i_strdup_vprintf(format, args);
+		return;
+	}
 	orig_error_callback(ctx, format, args);
 }
 
@@ -591,11 +602,15 @@ static void test_set_ignore_errors(bool ignore)
 	failure_callback_t *fatal_callback, *info_callback, *debug_callback;
 
 	if (ignore) {
+		i_free(test_ignored_error);
+		i_free(test_ignored_warning);
 		i_get_failure_handlers(&fatal_callback, &orig_error_callback,
 				       &info_callback, &debug_callback);
 		i_set_error_handler(test_ignore_errors_handler);
 	} else {
 		i_set_error_handler(orig_error_callback);
+		i_free(test_ignored_error);
+		i_free(test_ignored_warning);
 	}
 }
 
@@ -858,6 +873,7 @@ static void test_mailbox_next_uid_too_large(void)
 	test_begin("mailbox next_uid too large");
 	test_mailbox_next_uid_too_large_driver("sdbox", FALSE);
 	test_mailbox_next_uid_too_large_driver("mdbox", FALSE);
+	test_mailbox_next_uid_too_large_driver("maildir", FALSE);
 	test_mailbox_next_uid_too_large_driver("mbox", TRUE);
 	test_end();
 }
@@ -1285,6 +1301,316 @@ static void test_maildir_uidlist_header_extensions(void)
 	} T_END;
 }
 
+struct test_maildir_uidlist_next_uid {
+	const char *uidlist;
+	/* file in cur/ that the uidlist lists, or NULL */
+	const char *cur_file;
+	/* files without a UID in new/ before the first sync */
+	unsigned int new_files;
+	/* files without a UID added to new/ after the first sync. Only new/
+	   changes, so this is a partial uidlist sync. */
+	unsigned int late_new_files;
+	/* make the index's next_uid the highest value after the first sync */
+	bool index_next_uid;
+	/* UIDs of the mails that stay visible */
+	unsigned int visible_count;
+	uint32_t visible_uids[2];
+};
+
+static const struct test_mail_storage_settings test_maildir_settings = {
+	.username = TEST_USERNAME,
+	.driver = "maildir",
+	.hierarchy_sep = "/",
+};
+static const char *const test_maildir_mail_data = "Subject: test\n\nbody\n";
+
+static const char *
+test_maildir_init_user(struct test_mail_storage_ctx *storage_ctx,
+		       const char *uidlist, const char *cur_file)
+{
+	static const char *const subdirs[] = { "cur", "new", "tmp" };
+	const char *home;
+
+	test_mail_storage_init_user(storage_ctx, &test_maildir_settings);
+	home = t_strconcat(storage_ctx->home_root, TEST_USERNAME, NULL);
+	for (unsigned int i = 0; i < N_ELEMENTS(subdirs); i++) {
+		const char *path = t_strdup_printf("%s/%s", home, subdirs[i]);
+		if (mkdir(path, 0700) < 0)
+			i_fatal("mkdir(%s) failed: %m", path);
+	}
+	test_maildir_write_file(t_strconcat(home, "/dovecot-uidlist", NULL),
+				uidlist);
+	if (cur_file != NULL) {
+		test_maildir_write_file(t_strconcat(home, "/cur/", cur_file,
+						    NULL),
+					test_maildir_mail_data);
+	}
+	return home;
+}
+
+static void test_maildir_set_old_mtime(const char *path)
+{
+	const struct utimbuf old_times = {
+		.actime = 1700000000,
+		.modtime = 1700000000,
+	};
+
+	if (utime(path, &old_times) < 0)
+		i_fatal("utime(%s) failed: %m", path);
+}
+
+static bool test_ignored_error_has(const char *str)
+{
+	return test_ignored_error != NULL &&
+		strstr(test_ignored_error, str) != NULL;
+}
+
+static bool test_ignored_warning_has(const char *str)
+{
+	return test_ignored_warning != NULL &&
+		strstr(test_ignored_warning, str) != NULL;
+}
+
+static void
+test_maildir_uidlist_reopen_check(struct test_mail_storage_ctx *storage_ctx,
+				  unsigned int expected_messages,
+				  unsigned int idx)
+{
+	struct test_mail_storage_settings set2 = test_maildir_settings;
+	struct mail_namespace *ns;
+	struct mailbox *box;
+	struct mailbox_status status;
+
+	set2.keep_home = TRUE;
+	test_mail_storage_init_user(storage_ctx, &set2);
+	ns = mail_namespace_find_inbox(storage_ctx->user->namespaces);
+	box = mailbox_alloc(ns->list, "INBOX", 0);
+	i_free(test_ignored_error);
+	i_free(test_ignored_warning);
+	/* the index is kept, so force the rescan of the maildir */
+	test_assert_idx(mailbox_sync(box, MAILBOX_SYNC_FLAG_FULL_READ |
+				     MAILBOX_SYNC_FLAG_FORCE_RESYNC) == 0, idx);
+	test_assert_idx(test_ignored_error_has("Out of UIDs"), idx);
+	test_assert_idx(test_ignored_warning == NULL, idx);
+	mailbox_get_open_status(box, STATUS_MESSAGES, &status);
+	test_assert_ucmp_idx(status.messages, ==, expected_messages, idx);
+	mailbox_free(&box);
+	test_mail_storage_deinit_user(storage_ctx);
+}
+
+static void
+test_maildir_uidlist_next_uid_too_large_run(
+	const struct test_maildir_uidlist_next_uid *tc, unsigned int idx)
+{
+	struct test_mail_storage_ctx *storage_ctx;
+	struct mail_namespace *ns;
+	struct mailbox *box;
+	struct mailbox_status status;
+	struct mail_index_transaction *trans;
+	const uint32_t index_max_uid = UINT32_MAX;
+	const char *home;
+	uint32_t uid;
+
+	storage_ctx = test_mail_storage_init();
+	home = test_maildir_init_user(storage_ctx, tc->uidlist, tc->cur_file);
+	for (unsigned int i = 0; i < tc->new_files; i++) {
+		test_maildir_write_file(
+			t_strdup_printf("%s/new/1700000000.M%uP1.host",
+					home, i + 1),
+			test_maildir_mail_data);
+	}
+	/* Use old mtimes so that a late write always changes new/'s mtime, even
+	   within the same filesystem timestamp tick, and so that a slow run
+	   doesn't trigger a delayed refresh of cur/, which would make the late
+	   sync non-partial. */
+	test_maildir_set_old_mtime(t_strconcat(home, "/cur", NULL));
+	test_maildir_set_old_mtime(t_strconcat(home, "/new", NULL));
+
+	/* syncing must not crash: the mails that can't get a UID are
+	   ignored with an error, the rest of the mailbox keeps working */
+	ns = mail_namespace_find_inbox(storage_ctx->user->namespaces);
+	box = mailbox_alloc(ns->list, "INBOX", 0);
+	test_set_ignore_errors(TRUE);
+	test_assert_idx(mailbox_sync(box, MAILBOX_SYNC_FLAG_FULL_READ) == 0,
+			idx);
+	if (tc->late_new_files == 0)
+		test_assert_idx(test_ignored_error_has("Out of UIDs"), idx);
+	else {
+		/* there are no mails without a UID yet */
+		test_assert_idx(test_ignored_error == NULL, idx);
+		/* no recent mails, so that only new/ is checked for changes */
+		trans = mail_index_transaction_begin(box->view,
+			MAIL_INDEX_TRANSACTION_FLAG_EXTERNAL);
+		mail_index_update_header(trans,
+			offsetof(struct mail_index_header, first_recent_uid),
+			&index_max_uid, sizeof(index_max_uid), FALSE);
+		if (tc->index_next_uid) {
+			mail_index_update_header(trans,
+				offsetof(struct mail_index_header, next_uid),
+				&index_max_uid, sizeof(index_max_uid),
+				FALSE);
+		}
+		test_assert_idx(mail_index_transaction_commit(&trans) == 0,
+				idx);
+		for (unsigned int i = 0; i < tc->late_new_files; i++) {
+			test_maildir_write_file(
+				t_strdup_printf("%s/new/1700000001.M%uP1.host",
+						home, i + 1),
+				test_maildir_mail_data);
+		}
+		test_assert_idx(mailbox_sync(box, 0) == 0, idx);
+		test_assert_idx(test_ignored_error_has("Out of UIDs"), idx);
+	}
+	mailbox_get_open_status(box, STATUS_MESSAGES, &status);
+	test_assert_idx(status.messages == tc->visible_count, idx);
+	for (unsigned int i = 0; i < tc->visible_count; i++) {
+		mail_index_lookup_uid(box->view, i + 1, &uid);
+		test_assert_idx(uid == tc->visible_uids[i], idx);
+	}
+
+	/* there are no UIDs left for saving either */
+	test_assert_idx(test_mail_save(box, 1) < 0, idx);
+	test_assert_idx(mailbox_sync(box, 0) == 0, idx);
+	mailbox_get_open_status(box, STATUS_MESSAGES, &status);
+	test_assert_idx(status.messages == tc->visible_count, idx);
+	mailbox_free(&box);
+	test_mail_storage_deinit_user(storage_ctx);
+
+	/* the uidlist was rewritten, so it must still be readable */
+	test_maildir_uidlist_reopen_check(storage_ctx, tc->visible_count, idx);
+	test_set_ignore_errors(FALSE);
+	test_mail_storage_deinit(&storage_ctx);
+}
+
+static void test_maildir_uidlist_next_uid_too_large(void)
+{
+	static const struct test_maildir_uidlist_next_uid tests[] = {
+		/* next_uid in the header is the highest value, and the header
+		   has no mailbox GUID */
+		{
+			.uidlist = "3 V1 N4294967295\n",
+			.new_files = 1,
+		},
+		/* the same with a mailbox GUID */
+		{
+			.uidlist = "3 V1 N4294967295 G0123456789abcdef0123456789abcdef\n",
+			.new_files = 1,
+		},
+		/* next_uid is the highest value because of the last record */
+		{
+			.uidlist = "3 V1 N2\n"
+				"4294967294 :1700000000.M9P1.host\n",
+			.cur_file = "1700000000.M9P1.host:2,S",
+			.new_files = 1,
+			.visible_count = 1,
+			.visible_uids = { 4294967294U },
+		},
+		/* the same with a mailbox GUID: the uidlist file is appended to
+		   instead of recreated */
+		{
+			.uidlist = "3 V1 N2 G0123456789abcdef0123456789abcdef\n"
+				"4294967294 :1700000000.M9P1.host\n",
+			.cur_file = "1700000000.M9P1.host:2,S",
+			.new_files = 1,
+			.visible_count = 1,
+			.visible_uids = { 4294967294U },
+		},
+		/* only some of the new files get a UID. The uidlist file is
+		   appended to. */
+		{
+			.uidlist = "3 V1 N4294967293 G0123456789abcdef0123456789abcdef\n",
+			.new_files = 3,
+			.visible_count = 2,
+			.visible_uids = { 4294967293U, 4294967294U },
+		},
+		/* a mail delivered after the mailbox was synced */
+		{
+			.uidlist = "3 V1 N4294967295 G0123456789abcdef0123456789abcdef\n",
+			.late_new_files = 1,
+		},
+		{
+			.uidlist = "3 V1 N2 G0123456789abcdef0123456789abcdef\n"
+				"4294967294 :1700000000.M9P1.host\n",
+			.cur_file = "1700000000.M9P1.host:2,S",
+			.late_new_files = 1,
+			.visible_count = 1,
+			.visible_uids = { 4294967294U },
+		},
+		/* only the index has the highest next_uid */
+		{
+			.uidlist = "3 V1 N2 G0123456789abcdef0123456789abcdef\n",
+			.late_new_files = 1,
+			.index_next_uid = TRUE,
+		},
+	};
+
+	test_begin("maildir uidlist next_uid too large");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) T_BEGIN {
+		test_maildir_uidlist_next_uid_too_large_run(&tests[i], i);
+	} T_END;
+	test_end();
+}
+
+static void test_maildir_uidlist_expunged_reappeared_no_uid(void)
+{
+	const char *cur_file = "1700000000.M9P1.host:2,S";
+	struct test_mail_storage_ctx *storage_ctx;
+	struct mail_namespace *ns;
+	struct mailbox *box;
+	struct mailbox_status status;
+	struct mail_index_transaction *trans;
+	const char *home;
+	struct stat st;
+	uint32_t uid;
+
+	test_begin("maildir uidlist expunged message reappeared without UID");
+	storage_ctx = test_mail_storage_init();
+	home = test_maildir_init_user(storage_ctx,
+		"3 V1 N4294967295 G0123456789abcdef0123456789abcdef\n"
+		"5 :1700000000.M9P1.host\n", cur_file);
+	ns = mail_namespace_find_inbox(storage_ctx->user->namespaces);
+	box = mailbox_alloc(ns->list, "INBOX", 0);
+	test_set_ignore_errors(TRUE);
+	test_assert(mailbox_sync(box, MAILBOX_SYNC_FLAG_FULL_READ) == 0);
+	mailbox_get_open_status(box, STATUS_MESSAGES, &status);
+	test_assert(status.messages == 1);
+	mail_index_lookup_uid(box->view, 1, &uid);
+	test_assert(uid == 5);
+	test_assert(test_ignored_error == NULL);
+	test_assert(test_ignored_warning == NULL);
+
+	/* expunge the mail only from the index, so the uidlist still has it
+	   and the file stays in cur/ */
+	trans = mail_index_transaction_begin(box->view,
+		MAIL_INDEX_TRANSACTION_FLAG_EXTERNAL);
+	mail_index_expunge(trans, 1);
+	test_assert(mail_index_transaction_commit(&trans) == 0);
+	test_assert(stat(t_strdup_printf("%s/cur/%s", home, cur_file),
+			 &st) == 0);
+	/* Nothing changed on disk, so change cur/'s mtime to make the sync
+	   rescan it even if the first sync ran too late to leave a delayed
+	   refresh pending. */
+	test_maildir_set_old_mtime(t_strconcat(home, "/cur", NULL));
+
+	/* the sync marks the mail racy and rescans. The rescan has to give
+	   it a new UID, but there are none left. */
+	test_assert(mailbox_sync(box, MAILBOX_SYNC_FLAG_FULL_READ) == 0);
+	test_assert(test_ignored_error_has("Out of UIDs"));
+	test_assert(test_ignored_warning_has("can't get a new UID"));
+	test_assert(!test_ignored_warning_has("giving a new UID"));
+	mailbox_get_open_status(box, STATUS_MESSAGES, &status);
+	test_assert(status.messages == 0);
+	mailbox_free(&box);
+	test_mail_storage_deinit_user(storage_ctx);
+
+	/* the old uidlist record is gone, so the file is just a mail without
+	   a UID and doesn't reappear again */
+	test_maildir_uidlist_reopen_check(storage_ctx, 0, 0);
+	test_set_ignore_errors(FALSE);
+	test_mail_storage_deinit(&storage_ctx);
+	test_end();
+}
+
 static void test_mdbox_append_stale_input(void)
 {
 	const struct test_mail_storage_settings set = {
@@ -1403,6 +1729,8 @@ int main(int argc, char **argv)
 		test_mdbox_map_next_uid_too_large,
 		test_mdbox_map_highest_file_id_too_large,
 		test_mailbox_next_uid_too_large,
+		test_maildir_uidlist_next_uid_too_large,
+		test_maildir_uidlist_expunged_reappeared_no_uid,
 		test_mailbox_index_invalid_uid,
 		test_mdbox_append_stale_input,
 		test_maildir_uidlist_header_rejected,

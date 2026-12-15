@@ -1987,6 +1987,26 @@ static int maildir_assign_uid_cmp(const void *p1, const void *p2)
 	return maildir_filename_sort_cmp((*rec1)->filename, (*rec2)->filename);
 }
 
+static void
+maildir_uidlist_drop_new_records(struct maildir_uidlist *uidlist,
+				 unsigned int first_idx)
+{
+	struct maildir_uidlist_rec *const *recs;
+	unsigned int i, count;
+
+	recs = array_get(&uidlist->records, &count);
+	i_assert(first_idx < count);
+	mailbox_set_critical(uidlist->box,
+		"Maildir: Out of UIDs (next_uid=%u), "
+		"ignoring %u mail(s) not in the uidlist",
+		uidlist->next_uid, count - first_idx);
+	for (i = first_idx; i < count; i++) {
+		i_assert(recs[i]->uid == UINT32_MAX);
+		hash_table_remove(uidlist->files, recs[i]->filename);
+	}
+	array_delete(&uidlist->records, first_idx, count - first_idx);
+}
+
 static void maildir_uidlist_assign_uids(struct maildir_uidlist_sync_ctx *ctx)
 {
 	struct maildir_uidlist_rec **recs;
@@ -2010,10 +2030,15 @@ static void maildir_uidlist_assign_uids(struct maildir_uidlist_sync_ctx *ctx)
 
 	for (; dest < count; dest++) {
 		i_assert(recs[dest]->uid == UINT32_MAX);
-		i_assert(ctx->uidlist->next_uid < UINT32_MAX);
+		/* UINT32_MAX is the "no UID yet" marker, so it can't be
+		   assigned. The mailbox has run out of UIDs. */
+		if (ctx->uidlist->next_uid == UINT32_MAX)
+			break;
 		recs[dest]->uid = ctx->uidlist->next_uid++;
 		recs[dest]->flags &= ENUM_NEGATE(MAILDIR_UIDLIST_REC_FLAG_MOVED);
 	}
+	if (dest < count)
+		maildir_uidlist_drop_new_records(ctx->uidlist, dest);
 
 	if (ctx->uidlist->locked_refresh && ctx->uidlist->initial_read)
 		ctx->uidlist->last_seen_uid = ctx->uidlist->next_uid-1;
