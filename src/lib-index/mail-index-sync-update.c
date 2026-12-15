@@ -411,12 +411,23 @@ static int sync_append(const struct mail_index_record *rec,
 	map = mail_index_sync_move_to_private_memory(ctx);
 
 	if (rec->uid <= map->rec_map->last_appended_uid) {
-		i_assert(map->hdr.messages_count < map->rec_map->records_count);
+		if (map->hdr.messages_count >= map->rec_map->records_count) {
+			mail_index_sync_set_corrupted(ctx,
+				"Append with UID %u, but last appended UID "
+				"is already %u and there is no record for it",
+				rec->uid, map->rec_map->last_appended_uid);
+			return -1;
+		}
 		/* the flags may have changed since it was added to map.
 		   use the updated flags already, so flag counters won't get
 		   broken. */
 		old_rec = MAIL_INDEX_MAP_IDX(map, map->hdr.messages_count);
-		i_assert(old_rec->uid == rec->uid);
+		if (old_rec->uid != rec->uid) {
+			mail_index_sync_set_corrupted(ctx,
+				"Append with UID %u, but the next record already has UID %u",
+				rec->uid, old_rec->uid);
+			return -1;
+		}
 		new_flags = old_rec->flags;
 	} else {
 		/* don't rely on buffer->used being at the correct position.

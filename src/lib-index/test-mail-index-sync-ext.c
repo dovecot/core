@@ -228,6 +228,47 @@ static void test_mail_index_sync_ext_intro_record_size(void)
 	test_end();
 }
 
+static void test_mail_index_sync_append_corrupted(void)
+{
+	struct mail_index_sync_map_ctx ctx;
+	struct mail_transaction_header hdr;
+	struct mail_index_record rec, old_rec;
+
+	test_begin("mail index sync append of already appended UID");
+
+	test_mail_index_sync_ext_intro_init(&ctx);
+	ctx.view->map->hdr.next_uid = 5;
+	ctx.view->map->hdr.record_size = sizeof(rec);
+	ctx.view->map->rec_map = t_new(struct mail_index_record_map, 1);
+	i_zero(&old_rec);
+	old_rec.uid = 6;
+	ctx.view->map->rec_map->records = &old_rec;
+	ctx.view->map->rec_map->last_appended_uid = 10;
+
+	i_zero(&hdr);
+	hdr.type = MAIL_TRANSACTION_APPEND;
+	hdr.size = sizeof(rec);
+	i_zero(&rec);
+	rec.uid = 7;
+
+	/* the UID was already appended, but there is no record for it */
+	ctx.view->map->hdr.messages_count = 1;
+	ctx.view->map->rec_map->records_count = 1;
+	test_assert(mail_index_sync_record(&ctx, &hdr, &rec) == -1);
+	test_assert_strcmp(ctx.view->index->need_recreate,
+		"Append with UID 7, but last appended UID "
+		"is already 10 and there is no record for it");
+	i_free(ctx.view->index->need_recreate);
+
+	/* the record that is next in line has a different UID */
+	ctx.view->map->hdr.messages_count = 0;
+	test_assert(mail_index_sync_record(&ctx, &hdr, &rec) == -1);
+	test_assert_strcmp(ctx.view->index->need_recreate,
+		"Append with UID 7, but the next record already has UID 6");
+	i_free(ctx.view->index->need_recreate);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -235,6 +276,7 @@ int main(void)
 		test_mail_index_sync_ext_hdr_update,
 		test_mail_index_sync_header_update,
 		test_mail_index_sync_ext_intro_record_size,
+		test_mail_index_sync_append_corrupted,
 		NULL
 	};
 	return test_run(test_functions);
