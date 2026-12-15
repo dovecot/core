@@ -1,6 +1,7 @@
 /* Copyright (c) Dovecot authors, see the included COPYING file */
 
 #include "lib.h"
+#include "write-full.h"
 #include "test-common.h"
 #include "master-service-haproxy-private.h"
 
@@ -172,10 +173,110 @@ static void test_master_service_haproxy_tlv(void)
 	} T_END;
 }
 
+struct read_expect {
+	int ret;
+	/* Substring of the error that must be logged, NULL for no error. */
+	const char *error;
+	/* Expected values after a successful parse. An empty address means it
+	   stays unset and NULL means the hostname stays unset. */
+	const char *hostname;
+	const char *remote_ip, *local_ip;
+	in_port_t remote_port, local_port;
+};
+
+static void
+test_master_service_haproxy_read(const void *header, size_t size,
+				 const struct read_expect *expect,
+				 unsigned int idx)
+{
+	struct master_service_connection conn;
+	struct event *event;
+	pool_t pool;
+	int fds[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) < 0)
+		i_fatal("socketpair() failed: %m");
+	test_assert_idx(write_full(fds[0], header, size) == 0, idx);
+
+	/* master_service_connection_init_finish() makes accepted sockets
+	   non-blocking. */
+	net_set_nonblock(fds[1], TRUE);
+
+	i_zero(&conn);
+	pool = pool_alloconly_create("test haproxy conn", 256);
+	event = event_create(NULL);
+	conn.fd = fds[1];
+
+	if (expect->error != NULL)
+		test_expect_error_string(expect->error);
+	test_assert_cmp_idx(master_service_haproxy_read(pool, event, &conn),
+			    ==, expect->ret, idx);
+	test_expect_no_more_errors();
+
+	test_assert_idx(conn.haproxied == (expect->ret == 1), idx);
+	if (expect->ret == 1) {
+		test_assert_strcmp_idx(conn.haproxy.hostname,
+				       expect->hostname, idx);
+		test_assert_idx(conn.haproxy.alpn == NULL, idx);
+		test_assert_ucmp_idx(conn.haproxy.alpn_size, ==, 0, idx);
+		test_assert_idx(conn.haproxy.cert_common_name == NULL, idx);
+		test_assert_strcmp_idx(net_ip2addr(&conn.remote_ip),
+				       expect->remote_ip, idx);
+		test_assert_strcmp_idx(net_ip2addr(&conn.local_ip),
+				       expect->local_ip, idx);
+		test_assert_cmp_idx(conn.remote_port, ==,
+				    expect->remote_port, idx);
+		test_assert_cmp_idx(conn.local_port, ==, expect->local_port, idx);
+	}
+
+	event_unref(&event);
+	pool_unref(&pool);
+	i_close_fd(&fds[0]);
+	i_close_fd(&fds[1]);
+}
+
+struct v1_test {
+	const char *name;
+	const char *header;
+	struct read_expect expect;
+};
+
+static void test_master_service_haproxy_v1(void)
+{
+	static const struct v1_test tests[] = {
+		{ .name = "tcp4",
+		  .header = "PROXY TCP4 10.0.0.1 10.0.0.2 1234 80\r\n",
+		  .expect = { .ret = 1,
+			      .remote_ip = "10.0.0.1", .local_ip = "10.0.0.2",
+			      .remote_port = 1234, .local_port = 80 } },
+		{ .name = "unknown",
+		  .header = "PROXY UNKNOWN\r\n",
+		  .expect = { .ret = 1, .remote_ip = "", .local_ip = "" } },
+		{ .name = "magic with an extra character",
+		  .header = "PROXYX\r\n",
+		  .expect = { .ret = -1, .error = "haproxy(v1): Client disconnected: Invalid header magic" } },
+		{ .name = "magic with an extra character and fields",
+		  .header = "PROXYX TCP4 10.0.0.1 10.0.0.2 1234 80\r\n",
+		  .expect = { .ret = -1, .error = "haproxy(v1): Client disconnected: Invalid header magic" } },
+		{ .name = "empty protocol",
+		  .header = "PROXY \r\n",
+		  .expect = { .ret = -1, .error = "Unknown proxied protocol" } },
+	};
+
+	test_begin("haproxy v1 header");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) T_BEGIN {
+		test_master_service_haproxy_read(tests[i].header,
+						 strlen(tests[i].header),
+						 &tests[i].expect, i);
+	} T_END;
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
 		test_master_service_haproxy_tlv,
+		test_master_service_haproxy_v1,
 		NULL
 	};
 	return test_run(test_functions);

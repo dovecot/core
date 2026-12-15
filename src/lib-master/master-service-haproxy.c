@@ -558,13 +558,19 @@ int master_service_haproxy_read(pool_t pool, struct event *event,
 		*end = '\0';
 		size = end + 2 - data;
 
-		/* magic */
-		fields = t_strsplit((char *)data, " ");
-		i_assert(strcmp(*fields, "PROXY") == 0);
-		fields++;
-
 		event_drop_parent_log_prefixes(event, 1);
 		event_set_append_log_prefix(event, "haproxy(v1): ");
+
+		/* magic */
+		fields = t_strsplit((char *)data, " ");
+		if (strcmp(*fields, "PROXY") != 0) {
+			e_error(event, "Client disconnected: "
+				"Invalid header magic (magic=`%s', rip=%s)",
+				str_sanitize(*fields, 64),
+				net_ip2addr(real_remote_ip));
+			return -1;
+		}
+		fields++;
 
 		/* protocol */
 		if (*fields == NULL) {
