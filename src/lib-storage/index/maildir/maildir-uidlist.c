@@ -613,6 +613,11 @@ maildir_uidlist_read_v3_header(struct maildir_uidlist *uidlist,
 			*have_guid_r = TRUE;
 			break;
 		default:
+			if (!MAILDIR_UIDLIST_HDR_EXT_KEY_IS_VALID(key)) {
+				/* Written back, the value would be parsed
+				   as a field of its own, e.g. a bare "G". */
+				break;
+			}
 			if (str_len(uidlist->hdr_extensions) > 0)
 				str_append_c(uidlist->hdr_extensions, ' ');
 			str_printfa(uidlist->hdr_extensions,

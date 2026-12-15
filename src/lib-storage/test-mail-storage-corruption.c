@@ -1191,11 +1191,96 @@ static void test_maildir_uidlist_header_rejected(void)
 		  "3 G0123456789abcdef0123456789abcdef V0 N2" },
 		{ "maildir uidlist header with invalid second GUID",
 		  "3 V1 N2 G0123456789abcdef0123456789abcdef G00" },
+		{ "maildir uidlist header with space as extension key",
+		  "3  G" },
 	};
 
 	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) T_BEGIN {
 		test_begin(tests[i].name);
 		test_maildir_uidlist_header(tests[i].header);
+		test_end();
+	} T_END;
+}
+
+#define TEST_UIDLIST_GUID "0123456789abcdef0123456789abcdef"
+
+/* Expunging the only mail rewrites the uidlist. A valid header, whatever
+   fields it has, must be rewritten as expected and must open again without
+   errors, with the same GUID and UIDVALIDITY. */
+static void
+test_maildir_uidlist_header_rewrite(const char *header, const char *expected)
+{
+	const struct test_mail_storage_settings set = {
+		.username = TEST_USERNAME,
+		.driver = "maildir",
+		.hierarchy_sep = "/",
+	};
+	struct test_mail_storage_settings set2 = set;
+	struct test_mail_storage_ctx *storage_ctx;
+	struct mail_namespace *ns;
+	struct mailbox *box;
+	struct mailbox_status status;
+	struct mailbox_metadata metadata;
+	struct istream *input;
+	const char *home, *path, *line;
+
+	storage_ctx = test_mail_storage_init();
+	test_mail_storage_init_user(storage_ctx, &set);
+	home = t_strconcat(storage_ctx->home_root, TEST_USERNAME, NULL);
+	path = t_strconcat(home, "/dovecot-uidlist", NULL);
+	test_maildir_create(home, t_strconcat(header, "\n", NULL));
+	ns = mail_namespace_find_inbox(storage_ctx->user->namespaces);
+	box = mailbox_alloc(ns->list, "INBOX", 0);
+	test_assert(mailbox_open(box) == 0);
+	test_assert(mailbox_sync(box, 0) == 0);
+	test_mailbox_read_mails(box, TRUE);
+	test_assert(mailbox_sync(box, 0) == 0);
+	test_assert_ucmp(mail_index_view_get_messages_count(box->view), ==, 0);
+	mailbox_free(&box);
+	test_mail_storage_deinit_user(storage_ctx);
+
+	input = i_stream_create_file(path, IO_BLOCK_SIZE);
+	line = i_stream_read_next_line(input);
+	test_assert_strcmp(line, expected);
+	i_stream_destroy(&input);
+
+	test_maildir_unlink_indexes(home);
+	set2.keep_home = TRUE;
+	test_mail_storage_init_user(storage_ctx, &set2);
+	ns = mail_namespace_find_inbox(storage_ctx->user->namespaces);
+	box = mailbox_alloc(ns->list, "INBOX", 0);
+	test_assert(mailbox_open(box) == 0);
+	test_assert(mailbox_sync(box, 0) == 0);
+	test_assert(mailbox_get_status(box, STATUS_UIDVALIDITY, &status) == 0);
+	test_assert(mailbox_get_metadata(box, MAILBOX_METADATA_GUID,
+					 &metadata) == 0);
+	test_assert_ucmp(status.uidvalidity, ==, 1);
+	test_assert_strcmp(guid_128_to_string(metadata.guid), TEST_UIDLIST_GUID);
+	mailbox_free(&box);
+	test_mail_storage_deinit_user(storage_ctx);
+	test_mail_storage_deinit(&storage_ctx);
+}
+
+static void test_maildir_uidlist_header_extensions(void)
+{
+	static const struct {
+		const char *name;
+		const char *header;
+		const char *expected;
+	} tests[] = {
+		{ "maildir uidlist header keeps a valid unknown extension",
+		  "3 V1 N2 X5 G" TEST_UIDLIST_GUID,
+		  "3 V1 N3 G" TEST_UIDLIST_GUID " X5" },
+		/* The space key takes the bare "G" as its value. */
+		{ "maildir uidlist header ignores an invalid extension key",
+		  "3  G V1 N2 G" TEST_UIDLIST_GUID,
+		  "3 V1 N3 G" TEST_UIDLIST_GUID },
+	};
+
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) T_BEGIN {
+		test_begin(tests[i].name);
+		test_maildir_uidlist_header_rewrite(tests[i].header,
+						    tests[i].expected);
 		test_end();
 	} T_END;
 }
@@ -1321,6 +1406,7 @@ int main(int argc, char **argv)
 		test_mailbox_index_invalid_uid,
 		test_mdbox_append_stale_input,
 		test_maildir_uidlist_header_rejected,
+		test_maildir_uidlist_header_extensions,
 		NULL
 	};
 
