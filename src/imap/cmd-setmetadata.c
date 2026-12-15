@@ -60,8 +60,10 @@ cmd_setmetadata_parse_entryvalue(struct imap_setmetadata_context *ctx,
 			return 1;
 		}
 		if (!imap_arg_get_astring(args, &name)) {
-			client_send_command_error(ctx->cmd,
-						  "Entry name isn't astring");
+			if (!ctx->cmd_error_sent) {
+				client_send_command_error(ctx->cmd,
+					"Entry name isn't astring");
+			}
 			return -1;
 		}
 
@@ -82,17 +84,26 @@ cmd_setmetadata_parse_entryvalue(struct imap_setmetadata_context *ctx,
 						     client_error);
 			break;
 		default:
-			client_send_command_error(ctx->cmd, client_error);
+			if (!ctx->cmd_error_sent) {
+				client_send_command_error(ctx->cmd,
+							  client_error);
+			}
 			break;
 		}
 		return -1;
 	}
 	if (args[1].type == IMAP_ARG_EOL) {
-		client_send_command_error(ctx->cmd, "Entry value missing");
+		if (!ctx->cmd_error_sent) {
+			client_send_command_error(ctx->cmd,
+						  "Entry value missing");
+		}
 		return -1;
 	}
 	if (args[1].type == IMAP_ARG_LIST) {
-		client_send_command_error(ctx->cmd, "Entry value can't be a list");
+		if (!ctx->cmd_error_sent) {
+			client_send_command_error(ctx->cmd,
+				"Entry value can't be a list");
+		}
 		return -1;
 	}
 	if (!ctx->cmd_error_sent &&
