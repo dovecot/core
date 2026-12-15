@@ -141,6 +141,7 @@ test_programs = \
 	test-mail \
 	test-mail-storage \
 	test-mail-storage-corruption \
+	test-maildir \
 	test-mailbox-get \
 	test-mailbox-guid-cache \
 	test-mailbox-list \
@@ -191,6 +192,12 @@ test_mail_storage_DEPENDENCIES = libstorage.la $(LIBDOVECOT_DEPS)
 test_mail_storage_corruption_SOURCES = test-mail-storage-corruption.c
 test_mail_storage_corruption_LDADD = libstorage.la $(LIBDOVECOT)
 test_mail_storage_corruption_DEPENDENCIES = libstorage.la $(LIBDOVECOT_DEPS)
+
+test_maildir_CPPFLAGS = $(AM_CPPFLAGS) \
+	-I$(top_srcdir)/src/lib-storage/index/maildir
+test_maildir_SOURCES = test-maildir.c
+test_maildir_LDADD = libstorage.la $(LIBDOVECOT)
+test_maildir_DEPENDENCIES = libstorage.la $(LIBDOVECOT_DEPS)
 
 test_mailbox_list_SOURCES = test-mailbox-list.c
 test_mailbox_list_LDADD = libstorage.la $(LIBDOVECOT)
