@@ -479,7 +479,8 @@ cmd_append_finish_list(struct client_command_context *cmd)
 	}
 
 	if (!IMAP_ARG_IS_EOL(&args[0])) {
-		client_send_command_error(cmd, "Invalid arguments.");
+		if (!ctx->failed)
+			client_send_command_error(cmd, "Invalid arguments.");
 		return -1;
 	}
 	return 1;
