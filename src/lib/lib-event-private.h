@@ -48,6 +48,7 @@ struct event {
 	bool always_log_source:1;
 	bool sending_debug_log:1;
 	bool disable_callbacks:1;
+	bool user_cpu_usecs_enabled:1;
 
 /* Fields that are exported & imported: */
 	struct timeval tv_created_ioloop;

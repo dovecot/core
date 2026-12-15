@@ -465,6 +465,7 @@ event_create_passthrough(struct event *parent, const char *source_filename,
 		event->tv_created_ioloop = parent->tv_created_ioloop;
 		event->tv_created = parent->tv_created;
 		memcpy(&event->ru_last, &parent->ru_last, sizeof(parent->ru_last));
+		event->user_cpu_usecs_enabled = parent->user_cpu_usecs_enabled;
 		event_last_passthrough = event;
 	} else {
 		event_last_passthrough = parent;
@@ -1399,8 +1400,7 @@ void event_vsend(struct event *event, struct failure_context *ctx,
 	i_gettimeofday(&event->tv_last_sent);
 
 	/* Skip adding user_cpu_usecs if not enabled. */
-	if (event->ru_last.ru_utime.tv_sec != 0 ||
-	    event->ru_last.ru_utime.tv_usec != 0) {
+	if (event->user_cpu_usecs_enabled) {
 		struct rusage ru_current;
 		get_self_rusage(&ru_current);
 		long long udiff = timeval_diff_usecs(&ru_current.ru_utime,
@@ -1922,6 +1922,7 @@ struct event_passthrough event_passthrough_vfuncs = {
 void event_enable_user_cpu_usecs(struct event *event)
 {
 	get_self_rusage(&event->ru_last);
+	event->user_cpu_usecs_enabled = TRUE;
 }
 
 void lib_event_init(void)
