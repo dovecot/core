@@ -2,6 +2,7 @@
 
 #include "lib.h"
 #include "array.h"
+#include "guid.h"
 #include "istream.h"
 #include "read-full.h"
 #include "write-full.h"
@@ -1063,6 +1064,142 @@ static void test_thread_index_corruption(void)
 	test_storage_corruption("thread index corruption", &set, fnames);
 }
 
+static void test_maildir_write_file(const char *path, const char *data)
+{
+	int fd;
+
+	fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+	if (fd == -1)
+		i_fatal("open(%s) failed: %m", path);
+	if (write_full(fd, data, strlen(data)) < 0)
+		i_fatal("write(%s) failed: %m", path);
+	i_close_fd(&fd);
+}
+
+/* Create a maildir with one message and the given uidlist contents. */
+static void test_maildir_create(const char *home, const char *uidlist)
+{
+	static const char *const dirs[] = { "cur", "new", "tmp" };
+
+	for (unsigned int i = 0; i < N_ELEMENTS(dirs); i++) {
+		const char *dir = t_strdup_printf("%s/%s", home, dirs[i]);
+
+		if (mkdir(dir, 0700) < 0)
+			i_fatal("mkdir(%s) failed: %m", dir);
+	}
+	test_maildir_write_file(t_strconcat(home, "/new/1.M1P1.host", NULL),
+				"From: user@example.com\n\nbody\n");
+	test_maildir_write_file(t_strconcat(home, "/dovecot-uidlist", NULL),
+				uidlist);
+}
+
+/* Make the UIDVALIDITY come from the uidlist instead of the index. */
+static void test_maildir_unlink_indexes(const char *home)
+{
+	struct dirent *d;
+	DIR *dirp;
+
+	dirp = opendir(home);
+	if (dirp == NULL)
+		i_fatal("opendir(%s) failed: %m", home);
+	while ((d = readdir(dirp)) != NULL) {
+		if (!str_begins_with(d->d_name, "dovecot."))
+			continue;
+		const char *path = t_strdup_printf("%s/%s", home, d->d_name);
+
+		if (unlink(path) < 0)
+			i_fatal("unlink(%s) failed: %m", path);
+	}
+	if (closedir(dirp) < 0)
+		i_fatal("closedir(%s) failed: %m", home);
+}
+
+static void
+test_maildir_uidlist_header_open(struct test_mail_storage_ctx *storage_ctx,
+				 uint32_t *uid_validity_r,
+				 guid_128_t guid_r)
+{
+	struct mail_namespace *ns;
+	struct mailbox *box;
+	struct mailbox_status status;
+	struct mailbox_metadata metadata;
+
+	ns = mail_namespace_find_inbox(storage_ctx->user->namespaces);
+	box = mailbox_alloc(ns->list, "INBOX", 0);
+	test_assert(mailbox_open(box) == 0);
+	test_assert(mailbox_sync(box, 0) == 0);
+	test_assert(mailbox_get_status(box, STATUS_UIDVALIDITY, &status) == 0);
+	test_assert(mailbox_get_metadata(box, MAILBOX_METADATA_GUID,
+					 &metadata) == 0);
+	test_assert_ucmp(mail_index_view_get_messages_count(box->view), ==, 1);
+	test_assert(!guid_128_is_empty(metadata.guid));
+	*uid_validity_r = status.uidvalidity;
+	guid_128_copy(guid_r, metadata.guid);
+	mailbox_free(&box);
+}
+
+/* A broken uidlist header must make the mailbox open with a rebuilt
+   uidlist, and the rebuilt uidlist must not be broken again. */
+static void
+test_maildir_uidlist_header(const char *header)
+{
+	const struct test_mail_storage_settings set = {
+		.username = TEST_USERNAME,
+		.driver = "maildir",
+		.hierarchy_sep = "/",
+	};
+	struct test_mail_storage_settings set2 = set;
+	struct test_mail_storage_ctx *storage_ctx;
+	uint32_t uid_validity1, uid_validity2;
+	guid_128_t guid1, guid2;
+	const char *home;
+
+	storage_ctx = test_mail_storage_init();
+	test_mail_storage_init_user(storage_ctx, &set);
+	home = t_strconcat(storage_ctx->home_root, TEST_USERNAME, NULL);
+	test_maildir_create(home, t_strconcat(header, "\n", NULL));
+
+	test_expect_errors(1);
+	test_maildir_uidlist_header_open(storage_ctx, &uid_validity1, guid1);
+	test_expect_no_more_errors();
+	test_mail_storage_deinit_user(storage_ctx);
+	test_maildir_unlink_indexes(home);
+
+	/* The uidlist rebuilt by the first open is valid, so opening again
+	   neither logs errors nor changes the UIDVALIDITY or GUID. */
+	set2.keep_home = TRUE;
+	test_mail_storage_init_user(storage_ctx, &set2);
+	test_maildir_uidlist_header_open(storage_ctx, &uid_validity2, guid2);
+	test_assert_ucmp(uid_validity1, ==, uid_validity2);
+	test_assert(guid_128_cmp(guid1, guid2) == 0);
+	/* The rejected header is replaced as a whole, so none of its GUIDs
+	   is kept. */
+	test_assert(strstr(header, guid_128_to_string(guid1)) == NULL);
+	test_mail_storage_deinit_user(storage_ctx);
+	test_mail_storage_deinit(&storage_ctx);
+}
+
+static void test_maildir_uidlist_header_rejected(void)
+{
+	static const struct {
+		const char *name;
+		const char *header;
+	} tests[] = {
+		{ "maildir uidlist header with all-zero GUID",
+		  "3 V1 N2 G00000000000000000000000000000000" },
+		{ "maildir uidlist header with GUID and invalid UIDVALIDITY",
+		  "3 G0123456789abcdef0123456789abcdef V0 N2" },
+		{ "maildir uidlist header with invalid second GUID",
+		  "3 V1 N2 G0123456789abcdef0123456789abcdef G00" },
+	};
+
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) T_BEGIN {
+		test_begin(tests[i].name);
+		test_maildir_uidlist_header(tests[i].header);
+		test_end();
+	} T_END;
+}
+
 static void test_mdbox_append_stale_input(void)
 {
 	const struct test_mail_storage_settings set = {
@@ -1183,6 +1320,7 @@ int main(int argc, char **argv)
 		test_mailbox_next_uid_too_large,
 		test_mailbox_index_invalid_uid,
 		test_mdbox_append_stale_input,
+		test_maildir_uidlist_header_rejected,
 		NULL
 	};
 

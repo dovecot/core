@@ -574,7 +574,8 @@ static int
 maildir_uidlist_read_v3_header(struct maildir_uidlist *uidlist,
 			       const char *line,
 			       unsigned int *uid_validity_r,
-			       unsigned int *next_uid_r)
+			       unsigned int *next_uid_r,
+			       guid_128_t guid_r, bool *have_guid_r)
 {
 	char key;
 
@@ -603,13 +604,13 @@ maildir_uidlist_read_v3_header(struct maildir_uidlist *uidlist,
 			}
 			break;
 		case MAILDIR_UIDLIST_HDR_EXT_GUID:
-			if (guid_128_from_string(value,
-						 uidlist->mailbox_guid) < 0) {
+			if (guid_128_from_string(value, guid_r) < 0 ||
+			    guid_128_is_empty(guid_r)) {
 				maildir_uidlist_set_corrupted(uidlist,
 					"Invalid mailbox GUID: %s", value);
 				return -1;
 			}
-			uidlist->have_mailbox_guid = TRUE;
+			*have_guid_r = TRUE;
 			break;
 		default:
 			if (str_len(uidlist->hdr_extensions) > 0)
@@ -628,6 +629,8 @@ static int maildir_uidlist_read_header(struct maildir_uidlist *uidlist,
 				       struct istream *input)
 {
 	unsigned int uid_validity = 0, next_uid = 0;
+	guid_128_t mailbox_guid;
+	bool have_guid = FALSE;
 	const char *line;
 	int ret;
 
@@ -661,7 +664,9 @@ static int maildir_uidlist_read_header(struct maildir_uidlist *uidlist,
 		T_BEGIN {
 			ret = maildir_uidlist_read_v3_header(uidlist, line,
 							     &uid_validity,
-							     &next_uid);
+							     &next_uid,
+							     mailbox_guid,
+							     &have_guid);
 		} T_END;
 		if (ret < 0)
 			return 0;
@@ -690,6 +695,10 @@ static int maildir_uidlist_read_header(struct maildir_uidlist *uidlist,
 	uidlist->uid_validity = uid_validity;
 	uidlist->next_uid = next_uid;
 	uidlist->hdr_next_uid = next_uid;
+	if (have_guid) {
+		memcpy(uidlist->mailbox_guid, mailbox_guid, GUID_128_SIZE);
+		uidlist->have_mailbox_guid = TRUE;
+	}
 	return 1;
 }
 
@@ -1133,6 +1142,11 @@ int maildir_uidlist_get_mailbox_guid(struct maildir_uidlist *uidlist,
 		uidlist->recreate = TRUE;
 		if (maildir_uidlist_update(uidlist) < 0)
 			return -1;
+	}
+	if (guid_128_is_empty(uidlist->mailbox_guid)) {
+		mailbox_set_critical(uidlist->box,
+			"%s: Mailbox GUID is empty", uidlist->path);
+		return -1;
 	}
 	memcpy(mailbox_guid, uidlist->mailbox_guid, GUID_128_SIZE);
 	return 0;
