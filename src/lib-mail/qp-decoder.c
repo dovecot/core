@@ -44,6 +44,10 @@ void qp_decoder_deinit(struct qp_decoder **_qp)
 {
 	struct qp_decoder *qp = *_qp;
 
+	if (qp == NULL)
+		return;
+
+	*_qp = NULL;
 	buffer_free(&qp->whitespace);
 	i_free(qp);
 }

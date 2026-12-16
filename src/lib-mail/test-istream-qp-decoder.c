@@ -222,11 +222,31 @@ static void test_istream_qp_decoder_parent_error(void)
 	test_end();
 }
 
+static void test_istream_qp_decoder_destroy(void)
+{
+	struct istream *data_input, *input;
+	const unsigned char *data;
+	size_t size;
+
+	test_begin("istream qp decoder destroy");
+	data_input = test_istream_create("p=C3=A4=C3=A4t=C3=B6s");
+	input = i_stream_create_qp_decoder(data_input);
+	while (i_stream_read_more(input, &data, &size) > 0)
+		i_stream_skip(input, size);
+	test_assert(input->eof && input->stream_errno == 0);
+	/* i_stream_destroy() closes the stream and then unrefs it, invoking
+	   i_stream_qp_decoder_close() twice. */
+	i_stream_destroy(&input);
+	i_stream_unref(&data_input);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
 		test_istream_qp_decoder,
 		test_istream_qp_decoder_parent_error,
+		test_istream_qp_decoder_destroy,
 		NULL
 	};
 	return test_run(test_functions);
