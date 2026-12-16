@@ -190,6 +190,9 @@ static int fetch_hdr_field(struct fetch_cmd_context *ctx)
 					message_header_decode_utf8(
 						(const void *)addr->name,
 						strlen(addr->name), str, NULL);
+					/* decoding may add NULs, which would
+						truncate the printed C string */
+					str_replace(str, '\0', ' ');
 				}
 			}
 			add_lf = TRUE;

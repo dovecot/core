@@ -532,6 +532,9 @@ get_display_name(struct mail *mail, const char *header, const char **name_r)
 		str = t_str_new(len*2);
 		(void)message_header_decode_utf8(
 			(const unsigned char *)addr->name, len, str, NULL);
+		/* decoding may add NULs, which would truncate the C
+			string view of the decoded name */
+		str_replace(str, '\0', ' ');
 		if (str_len(str) > 0) {
 			*name_r = str_c(str);
 			return 0;

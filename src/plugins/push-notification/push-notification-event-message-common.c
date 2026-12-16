@@ -37,6 +37,7 @@ decode_address_header(pool_t pool, const char *hdr,
 
 		message_header_decode_utf8((const unsigned char *)display_name,
 					   strlen(display_name), name_utf8, NULL);
+		str_replace(name_utf8, '\0', ' ');
 		*name_r = p_strdup(pool, str_c(name_utf8));
 	}
 }
@@ -79,6 +80,7 @@ void push_notification_message_fill(
 			message_header_decode_utf8(
 				(const unsigned char *)value,
 				strlen(value), subject_utf8, NULL);
+			str_replace(subject_utf8, '\0', ' ');
 			ext->subject_utf8 = p_strdup(pool, str_c(subject_utf8));
 		}
 	}
