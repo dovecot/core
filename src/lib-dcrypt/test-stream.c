@@ -1243,6 +1243,241 @@ static void test_v1_header_bounds_and_key_id(void)
 	test_end();
 }
 
+static void
+test_v2_find_header_offsets(const buffer_t *buf, size_t *rounds_off_r,
+			    size_t *kdlen_off_r, uint32_t *hdr_len_r)
+{
+	const unsigned char *p = buf->data;
+	size_t off = sizeof(IOSTREAM_CRYPT_MAGIC) + 1 + 4;
+
+	test_assert(buf->used >= off + 4);
+	*hdr_len_r = be32_to_cpu_unaligned(p + off);
+	off += 4;
+	/* skip cipher OID and MAC OID (both short-form DER) */
+	for (unsigned int i = 0; i < 2; i++) {
+		test_assert(off + 2 <= buf->used);
+		test_assert(p[off] == 0x06 && (p[off + 1] & 0x80) == 0);
+		off += 2 + p[off + 1];
+	}
+	*rounds_off_r = off;
+	*kdlen_off_r = off + 4;
+	test_assert(*kdlen_off_r + 4 <= buf->used);
+}
+
+static void test_v2_header_kdlen_and_flags(void)
+{
+	struct dcrypt_keypair kp;
+	const unsigned char payload[1] = { 0x42 };
+	const char *error;
+
+	test_begin("test_v2_header_kdlen_and_flags");
+	test_load_local_v2_kp(&kp);
+
+	/* Reject kdlen larger than remaining header bytes. */
+	buffer_t *enc = test_encrypt_bytes(kp.pub, LN_aes_256_cbc"-"LN_sha256,
+					   IO_STREAM_ENC_INTEGRITY_HMAC,
+					   payload, sizeof(payload));
+	size_t rounds_off, kdlen_off;
+	uint32_t hdr_len;
+	test_v2_find_header_offsets(enc, &rounds_off, &kdlen_off, &hdr_len);
+	unsigned char *w = buffer_get_modifiable_data(enc, NULL);
+	uint32_t orig_kdlen = be32_to_cpu_unaligned(w + kdlen_off);
+	uint32_t big_kdlen = cpu32_to_be(orig_kdlen + 4);
+	memcpy(w + kdlen_off, &big_kdlen, sizeof(big_kdlen));
+	test_assert(test_decrypt_stream_buf(enc->data, enc->used, kp.priv,
+					    NULL, &error) == EPIPE);
+	buffer_free(&enc);
+
+	/* Conflicting integrity flags must be rejected cleanly. */
+	static const uint32_t bad_flags[] = {
+		IO_STREAM_ENC_INTEGRITY_HMAC | IO_STREAM_ENC_INTEGRITY_AEAD,
+		IO_STREAM_ENC_INTEGRITY_NONE | IO_STREAM_ENC_INTEGRITY_HMAC,
+		IO_STREAM_ENC_INTEGRITY_NONE | IO_STREAM_ENC_INTEGRITY_AEAD,
+	};
+	for (size_t i = 0; i < N_ELEMENTS(bad_flags); i++) {
+		buffer_t *hdr = t_buffer_create(32);
+		buffer_append(hdr, IOSTREAM_CRYPT_MAGIC,
+			      sizeof(IOSTREAM_CRYPT_MAGIC));
+		buffer_append_c(hdr, '\x02');
+		test_append_be32(hdr, bad_flags[i]);
+		test_append_be32(hdr, (uint32_t)(sizeof(IOSTREAM_CRYPT_MAGIC) + 10));
+		buffer_append_c(hdr, '\0');
+		test_assert_idx(test_decrypt_stream_buf(
+			hdr->data, hdr->used, NULL, NULL, &error) == EIO, i);
+		test_assert_idx(strstr(error, "conflicting integrity flags") != NULL, i);
+	}
+
+	dcrypt_keypair_unref(&kp);
+	test_end();
+}
+
+static void test_v2_header_zero_iv_cipher(void)
+{
+	struct dcrypt_keypair kp;
+	const unsigned char payload[32] = "0123456789abcdef0123456789abcdef";
+	const char *error;
+
+	test_begin("test_v2_header_zero_iv_cipher");
+	test_load_local_v2_kp(&kp);
+
+	/* aes-256-ecb has iv_length == 0; decryption must not panic in i_malloc(0). */
+	buffer_t *enc = test_encrypt_bytes(kp.pub, LN_aes_256_ecb"-"LN_sha256,
+					   IO_STREAM_ENC_INTEGRITY_HMAC,
+					   payload, sizeof(payload));
+	buffer_t *dec = t_buffer_create(sizeof(payload));
+
+	test_assert(test_decrypt_stream_buf(enc->data, enc->used, kp.priv,
+					    dec, &error) == 0);
+	test_assert(dec->used == sizeof(payload) &&
+		    memcmp(dec->data, payload, sizeof(payload)) == 0);
+
+	buffer_free(&enc);
+	dcrypt_keypair_unref(&kp);
+	test_end();
+}
+
+struct multi_key_cb_ctx {
+	struct dcrypt_private_key *priv_key;
+	const char *expected_digest;
+	unsigned int calls;
+};
+
+static int
+multi_key_lookup_cb(const char *digest, struct dcrypt_private_key **priv_key_r,
+		    const char **error_r ATTR_UNUSED, void *context)
+{
+	struct multi_key_cb_ctx *ctx = context;
+
+	ctx->calls++;
+	if (strcmp(digest, ctx->expected_digest) == 0) {
+		dcrypt_key_ref_private(ctx->priv_key);
+		*priv_key_r = ctx->priv_key;
+		return 1;
+	}
+	return 0;
+}
+
+static void test_v2_header_multi_key(void)
+{
+	struct dcrypt_keypair kp;
+	const unsigned char payload[24] = "multi-key-header-payload";
+	const char *error;
+
+	test_begin("test_v2_header_multi_key");
+	test_load_local_v2_kp(&kp);
+
+	buffer_t *enc = test_encrypt_bytes(kp.pub, LN_aes_256_gcm"-"LN_sha256,
+					   IO_STREAM_ENC_INTEGRITY_AEAD,
+					   payload, sizeof(payload));
+	size_t rounds_off, kdlen_off;
+	uint32_t orig_hdr_len;
+	test_v2_find_header_offsets(enc, &rounds_off, &kdlen_off, &orig_hdr_len);
+
+	const unsigned char *raw = enc->data;
+	size_t kd_start = kdlen_off + 4;
+	uint32_t orig_kdlen = be32_to_cpu_unaligned(raw + kdlen_off);
+	test_assert(kd_start + orig_kdlen == orig_hdr_len);
+	test_assert(raw[kd_start] == 1);
+
+	/* Locate the boundary between the single key entry and ekhash. */
+	size_t p = kd_start + 1 + 1 + 32;
+	uint32_t ep_len = be32_to_cpu_unaligned(raw + p);
+	p += 4 + ep_len;
+	uint32_t ek_len = be32_to_cpu_unaligned(raw + p);
+	p += 4 + ek_len;
+	size_t real_entry_off = kd_start + 1;
+	size_t real_entry_len = p - real_entry_off;
+	size_t ekhash_off = p;
+	size_t ekhash_total_len = orig_hdr_len - ekhash_off;
+
+	/* Build a synthetic non-matching key entry (ktype=EC, 32-byte dummy
+	   digest, 5-byte dummy ephemeral key, 7-byte dummy encrypted key). */
+	buffer_t *dummy = t_buffer_create(64);
+	buffer_append_c(dummy, (unsigned char)DCRYPT_KEY_EC);
+	unsigned char dummy_digest[32];
+	memset(dummy_digest, 0xaa, sizeof(dummy_digest));
+	buffer_append(dummy, dummy_digest, sizeof(dummy_digest));
+	test_append_be32(dummy, 5);
+	buffer_append(dummy, "ephem", 5);
+	test_append_be32(dummy, 7);
+	buffer_append(dummy, "enckey!", 7);
+
+	buffer_t *kp_digest = t_buffer_create(32);
+	test_assert(dcrypt_key_id_private(kp.priv, "sha256", kp_digest, &error));
+	const char *kp_digest_hex = binary_to_hex(kp_digest->data, kp_digest->used);
+
+	/* Test both orders: [dummy, real] and [real, dummy]. */
+	for (unsigned int real_first = 0; real_first < 2; real_first++) {
+		buffer_t *multi = buffer_create_dynamic(default_pool, enc->used + dummy->used);
+		uint32_t new_kdlen = orig_kdlen + (uint32_t)dummy->used;
+		uint32_t new_hdr_len = orig_hdr_len + (uint32_t)dummy->used;
+
+		buffer_append(multi, raw, kdlen_off);
+		test_append_be32(multi, new_kdlen);
+		buffer_append_c(multi, 2); /* 2 keys */
+		if (real_first != 0) {
+			buffer_append(multi, raw + real_entry_off, real_entry_len);
+			buffer_append(multi, dummy->data, dummy->used);
+		} else {
+			buffer_append(multi, dummy->data, dummy->used);
+			buffer_append(multi, raw + real_entry_off, real_entry_len);
+		}
+		buffer_append(multi, raw + ekhash_off, ekhash_total_len);
+		buffer_append(multi, raw + orig_hdr_len, enc->used - orig_hdr_len);
+
+		unsigned char *mw = buffer_get_modifiable_data(multi, NULL);
+		uint32_t be_hdr_len = cpu32_to_be(new_hdr_len);
+		memcpy(mw + sizeof(IOSTREAM_CRYPT_MAGIC) + 1 + 4,
+		       &be_hdr_len, sizeof(be_hdr_len));
+
+		/* Direct private key */
+		buffer_t *dec = t_buffer_create(sizeof(payload));
+		test_assert_idx(test_decrypt_stream_buf(
+			multi->data, multi->used, kp.priv, dec, &error) == 0,
+			real_first);
+		test_assert_idx(dec->used == sizeof(payload) &&
+				memcmp(dec->data, payload, sizeof(payload)) == 0,
+				real_first);
+
+		/* Key lookup callback */
+		struct multi_key_cb_ctx cb_ctx = {
+			.priv_key = kp.priv,
+			.expected_digest = kp_digest_hex,
+		};
+		struct istream *is = test_istream_create_data(multi->data, multi->used);
+		struct istream *ds = i_stream_create_decrypt_callback(
+			is, multi_key_lookup_cb, &cb_ctx);
+		const unsigned char *ptr;
+		size_t avail;
+		buffer_set_used_size(dec, 0);
+		i_stream_unref(&is);
+		while (i_stream_read_more(ds, &ptr, &avail) > 0) {
+			buffer_append(dec, ptr, avail);
+			i_stream_skip(ds, avail);
+		}
+		test_assert_idx(ds->stream_errno == 0, real_first);
+		test_assert_idx(cb_ctx.calls == (real_first != 0 ? 1 : 2), real_first);
+		test_assert_idx(dec->used == sizeof(payload) &&
+				memcmp(dec->data, payload, sizeof(payload)) == 0,
+				real_first);
+		i_stream_unref(&ds);
+		buffer_free(&multi);
+	}
+
+	/* Key callback returning > 0 with NULL priv_key must fail cleanly. */
+	struct istream *is = test_istream_create_data(enc->data, enc->used);
+	struct istream *ds = i_stream_create_decrypt_callback(is, null_key_cb, NULL);
+	i_stream_unref(&is);
+	test_assert(i_stream_read(ds) == -1);
+	test_assert(ds->stream_errno == EIO);
+	test_assert(strstr(i_stream_get_error(ds), "Private key not available") != NULL);
+	i_stream_unref(&ds);
+
+	buffer_free(&enc);
+	dcrypt_keypair_unref(&kp);
+	test_end();
+}
+
 /* test which module dir to use */
 static const char *get_module_dir(void)
 {
@@ -1299,6 +1534,9 @@ int main(void)
 		test_v2_prefilled_parent_and_incremental_feed,
 		test_v2_header_invalid_der,
 		test_v1_header_bounds_and_key_id,
+		test_v2_header_kdlen_and_flags,
+		test_v2_header_zero_iv_cipher,
+		test_v2_header_multi_key,
 		NULL
 	};
 
