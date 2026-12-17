@@ -35,6 +35,7 @@ struct decrypt_istream {
 	bool initialized;
 	bool finalized;
 	bool use_mac;
+	bool mac_verified;
 	bool snapshot_pending;
 
 	uoff_t ftr, pos;
@@ -53,6 +54,7 @@ static void i_stream_decrypt_reset(struct decrypt_istream *dstream)
 {
 	dstream->finalized = FALSE;
 	dstream->use_mac = FALSE;
+	dstream->mac_verified = FALSE;
 
 	dstream->ftr = 0;
 	dstream->pos = 0;
@@ -65,6 +67,7 @@ static void i_stream_decrypt_reset(struct decrypt_istream *dstream)
 		if (dstream->ctx_mac != NULL)
 			dcrypt_ctx_hmac_destroy(&dstream->ctx_mac);
 	}
+	buffer_clear_safe(dstream->buf);
 	i_free(dstream->iv);
 	dstream->format = DECRYPT_FORMAT_V1;
 }
@@ -703,6 +706,7 @@ i_stream_decrypt_read_header(struct decrypt_istream *stream,
 			     const unsigned char *data, size_t mlen)
 {
 	const char *error;
+	const unsigned char *orig_data = data;
 	const unsigned char *end = data + mlen;
 
 	/* check magic */
@@ -740,16 +744,24 @@ i_stream_decrypt_read_header(struct decrypt_istream *stream,
 		return 0;
 	stream->flags = flags;
 
-	/* get the total length of header */
+	/* get the total length of header (includes magic, version, flags and
+	   this length field itself) */
 	uint32_t hdr_len;
 	if (!get_msb32(&data, end, &hdr_len))
 		return 0;
-	/* do not forget stream format */
-	if ((size_t)(end-data)+1 < hdr_len)
+	const size_t prefix_len = (size_t)(data - orig_data);
+	if (hdr_len < prefix_len) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Invalid header length");
+		stream->istream.istream.stream_errno = EIO;
+		return -1;
+	}
+	if (mlen < hdr_len)
 		return 0;
 
 	int ret;
-	if ((ret = i_stream_decrypt_header_contents(stream, data, hdr_len)) < 0)
+	if ((ret = i_stream_decrypt_header_contents(stream, data,
+						    hdr_len - prefix_len)) < 0)
 		return -1;
 	else if (ret == 0) {
 		io_stream_set_error(&stream->istream.iostream,
@@ -757,7 +769,6 @@ i_stream_decrypt_read_header(struct decrypt_istream *stream,
 		stream->istream.istream.stream_errno = EPIPE;
 		return -1;
 	}
-	stream->initialized = TRUE;
 
 	/* if it all went well, try to initialize decryption context */
 	if (!dcrypt_ctx_sym_init(stream->ctx_sym, &error)) {
@@ -765,6 +776,7 @@ i_stream_decrypt_read_header(struct decrypt_istream *stream,
 				    "Decryption init error: %s", error);
 		return -1;
 	}
+	stream->initialized = TRUE;
 	return hdr_len;
 }
 
@@ -794,7 +806,6 @@ i_stream_decrypt_read(struct istream_private *stream)
 	size_t size, decrypt_size;
 	const char *error = NULL;
 	int ret;
-	bool check_mac = FALSE;
 
 	/* not if it's broken */
 	if (stream->istream.stream_errno != 0)
@@ -802,6 +813,7 @@ i_stream_decrypt_read(struct istream_private *stream)
 
 	i_stream_decrypt_realloc_buf_if_needed(dstream);
 	for (;;) {
+		bool check_mac = FALSE;
 		/* remove skipped data from buffer */
 		if (stream->skip > 0) {
 			i_assert(stream->skip <= dstream->buf->used);
@@ -876,6 +888,14 @@ i_stream_decrypt_read(struct istream_private *stream)
 				return -1;
 			}
 
+			if (dstream->use_mac && !dstream->mac_verified) {
+				io_stream_set_error(&stream->iostream,
+					"Decryption error: "
+					"footer is longer than data");
+				stream->istream.stream_errno = EIO;
+				return -1;
+			}
+
 			/* final block */
 			if (dcrypt_ctx_sym_final(dstream->ctx_sym,
 				dstream->buf, &error)) {
@@ -924,9 +944,12 @@ i_stream_decrypt_read(struct istream_private *stream)
 				/* clean up buffer */
 				buffer_clear_safe(dstream->buf);
 				i_stream_skip(stream->parent, hret);
+				ret = 0;
 			}
 
 			data = i_stream_get_data(stream->parent, &size);
+			if (size == 0)
+				continue;
 		}
 		decrypt_size = size;
 
@@ -940,8 +963,15 @@ i_stream_decrypt_read(struct istream_private *stream)
 					return -1;
 				}
 				check_mac = TRUE;
-			} else if (size < dstream->ftr || decrypt_size < dstream->ftr) {
-				return 0;
+			} else if (size <= dstream->ftr) {
+				if (ret == -2) {
+					io_stream_set_error(&stream->iostream,
+						"Decryption error: "
+						"input buffer too small for footer");
+					stream->istream.stream_errno = EIO;
+					return -1;
+				}
+				continue;
 			} else {
 				/* ignore footer's length of data until we
 				   reach EOF */
@@ -949,7 +979,8 @@ i_stream_decrypt_read(struct istream_private *stream)
 			}
 			i_assert(decrypt_size >= dstream->ftr);
 			decrypt_size -= dstream->ftr;
-			if ((dstream->flags & IO_STREAM_ENC_INTEGRITY_HMAC) ==
+			if (decrypt_size > 0 &&
+			    (dstream->flags & IO_STREAM_ENC_INTEGRITY_HMAC) ==
 				IO_STREAM_ENC_INTEGRITY_HMAC) {
 				if (!dcrypt_ctx_hmac_update(dstream->ctx_mac,
 				    data, decrypt_size, &error)) {
@@ -986,9 +1017,11 @@ i_stream_decrypt_read(struct istream_private *stream)
 						       data + decrypt_size,
 						       dstream->ftr);
 			}
+			dstream->mac_verified = TRUE;
 		}
 
-		if (!dcrypt_ctx_sym_update(dstream->ctx_sym,
+		if (decrypt_size > 0 &&
+		    !dcrypt_ctx_sym_update(dstream->ctx_sym,
 		    data, decrypt_size, dstream->buf, &error)) {
 			io_stream_set_error(&stream->iostream,
 				"Decryption error: %s", error);

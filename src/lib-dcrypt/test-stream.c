@@ -742,6 +742,365 @@ static void test_free_keys()
 	dcrypt_key_unref_public(&test_v2_kp.pub);
 }
 
+static void
+test_load_local_v2_kp(struct dcrypt_keypair *kp_r)
+{
+	const char *error;
+
+	i_zero(kp_r);
+	test_assert(dcrypt_key_load_private(&kp_r->priv, key_v2_priv,
+					    NULL, NULL, &error));
+	test_assert(dcrypt_key_load_public(&kp_r->pub, key_v2_pub, &error));
+}
+
+static buffer_t *
+test_encrypt_bytes(const struct dcrypt_public_key *pub, const char *algo,
+		   enum io_stream_encrypt_flags flags,
+		   const unsigned char *payload, size_t payload_len)
+{
+	buffer_t *buf = buffer_create_dynamic(default_pool, payload_len + 256);
+	struct ostream *os = o_stream_create_buffer(buf);
+	struct ostream *os_enc = o_stream_create_encrypt(
+		os, algo, (struct dcrypt_public_key *)pub, flags);
+
+	o_stream_nsend(os_enc, payload, payload_len);
+	test_assert(os_enc->stream_errno == 0);
+	test_assert(o_stream_finish(os_enc) > 0);
+	test_assert(os_enc->stream_errno == 0);
+	o_stream_unref(&os);
+	o_stream_unref(&os_enc);
+	return buf;
+}
+
+static int
+test_decrypt_stream_buf(const void *data, size_t size,
+			struct dcrypt_private_key *priv_key,
+			buffer_t *out, const char **error_r)
+{
+	struct istream *is = test_istream_create_data(data, size);
+	struct istream *ds = priv_key != NULL ?
+		i_stream_create_decrypt(is, priv_key) :
+		i_stream_create_decrypt_callback(is, no_op_cb, NULL);
+	const unsigned char *ptr;
+	size_t avail;
+	ssize_t ret;
+	int stream_errno;
+
+	i_stream_unref(&is);
+	while ((ret = i_stream_read_more(ds, &ptr, &avail)) >= 0) {
+		if (avail > 0) {
+			if (out != NULL)
+				buffer_append(out, ptr, avail);
+			i_stream_skip(ds, avail);
+		}
+	}
+	test_assert(ret == -1);
+	stream_errno = ds->stream_errno;
+	if (error_r != NULL)
+		*error_r = t_strdup(i_stream_get_error(ds));
+	i_stream_unref(&ds);
+	return stream_errno;
+}
+
+static void
+test_append_be32(buffer_t *buf, uint32_t val)
+{
+	uint32_t be = cpu32_to_be(val);
+	buffer_append(buf, &be, sizeof(be));
+}
+
+static void test_v2_header_bounds_and_short_integrity_none(void)
+{
+	struct dcrypt_keypair kp;
+	const unsigned char payload[1] = { 0x42 };
+	const char *error;
+
+	test_begin("test_v2_header_bounds_and_short_integrity_none");
+	test_load_local_v2_kp(&kp);
+
+	/* Short v2 streams with INTEGRITY_NONE have total length < hdr_len + 17
+	   and must decrypt cleanly. */
+	static const char *const algos[] = {
+		LN_aes_256_cbc"-"LN_sha256,
+		LN_camellia_192_ofb128"-"LN_sha256,
+	};
+	for (size_t i = 0; i < N_ELEMENTS(algos); i++) {
+		buffer_t *enc = test_encrypt_bytes(
+			kp.pub, algos[i], IO_STREAM_ENC_INTEGRITY_NONE,
+			payload, sizeof(payload));
+		buffer_t *dec = t_buffer_create(16);
+
+		test_assert_idx(test_decrypt_stream_buf(
+			enc->data, enc->used, kp.priv, dec, &error) == 0, i);
+		test_assert_idx(dec->used == sizeof(payload) &&
+				memcmp(dec->data, payload, sizeof(payload)) == 0, i);
+		buffer_free(&enc);
+	}
+
+	/* Regression for 1-byte heap over-read when mlen == 18 + hdr_len - 1
+	   and header contents reference the last declared byte of hdr_len. */
+	static const uint32_t oob_hdr_lens[] = { 20, 38 };
+	for (size_t i = 0; i < N_ELEMENTS(oob_hdr_lens); i++) {
+		buffer_t *oob = t_buffer_create(64);
+		buffer_append(oob, IOSTREAM_CRYPT_MAGIC,
+			      sizeof(IOSTREAM_CRYPT_MAGIC));
+		buffer_append_c(oob, '\x02');
+		test_append_be32(oob, IO_STREAM_ENC_INTEGRITY_NONE);
+		test_append_be32(oob, oob_hdr_lens[i]);
+		/* 11-byte valid aes-256-gcm OID */
+		static const unsigned char aes_gcm_oid[] = {
+			0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
+			0x01, 0x2e
+		};
+		buffer_append(oob, aes_gcm_oid, sizeof(aes_gcm_oid));
+		/* 8 bytes of a 9-byte OID so total size = 18 + 19 = 37 */
+		static const unsigned char partial_oid[] = {
+			0x06, 0x07, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03
+		};
+		buffer_append(oob, partial_oid, sizeof(partial_oid));
+		test_assert_idx(oob->used == 37, i);
+		test_assert_idx(test_decrypt_stream_buf(
+			oob->data, oob->used, NULL, NULL, &error) == EPIPE, i);
+	}
+
+	/* Reject hdr_len smaller than the 18-byte fixed v2 prefix. */
+	static const uint32_t bad_hdr_lens[] = { 0, 1, 17 };
+	for (size_t i = 0; i < N_ELEMENTS(bad_hdr_lens); i++) {
+		buffer_t *hdr = t_buffer_create(32);
+		buffer_append(hdr, IOSTREAM_CRYPT_MAGIC,
+			      sizeof(IOSTREAM_CRYPT_MAGIC));
+		buffer_append_c(hdr, '\x02');
+		test_append_be32(hdr, IO_STREAM_ENC_INTEGRITY_NONE);
+		test_append_be32(hdr, bad_hdr_lens[i]);
+		test_assert_idx(test_decrypt_stream_buf(
+			hdr->data, hdr->used, NULL, NULL, &error) == EIO, i);
+		test_assert_idx(strstr(error, "Invalid header length") != NULL, i);
+	}
+
+	dcrypt_keypair_unref(&kp);
+	test_end();
+}
+
+static void test_v2_truncated_after_header_mac_required(void)
+{
+	struct dcrypt_keypair kp;
+	const unsigned char payload[32] = "authenticated-stream-payload-123";
+	const char *error;
+
+	test_begin("test_v2_truncated_after_header_mac_required");
+	test_load_local_v2_kp(&kp);
+
+	static const struct {
+		const char *algo;
+		enum io_stream_encrypt_flags flags;
+	} cases[] = {
+		{ LN_camellia_192_ofb128"-"LN_sha256, IO_STREAM_ENC_INTEGRITY_HMAC },
+		{ LN_aes_256_cbc"-"LN_sha256, IO_STREAM_ENC_INTEGRITY_HMAC },
+		{ LN_aes_256_gcm"-"LN_sha256, IO_STREAM_ENC_INTEGRITY_AEAD },
+	};
+
+	for (size_t i = 0; i < N_ELEMENTS(cases); i++) {
+		buffer_t *enc = test_encrypt_bytes(kp.pub, cases[i].algo,
+						   cases[i].flags,
+						   payload, sizeof(payload));
+		uint32_t hdr_len = be32_to_cpu_unaligned(
+			CONST_PTR_OFFSET(enc->data,
+					 sizeof(IOSTREAM_CRYPT_MAGIC) + 1 + 4));
+		test_assert_idx(hdr_len < enc->used, i);
+
+		/* Deliver only the header first (no EOF), then signal EOF
+		   with zero body/footer bytes: must fail with EIO, never EOF
+		   with stream_errno == 0. */
+		struct istream *is = test_istream_create_data(enc->data, hdr_len);
+		struct istream *ds = i_stream_create_decrypt(is, kp.priv);
+		test_istream_set_allow_eof(is, FALSE);
+		test_istream_set_size(is, hdr_len);
+		test_assert_idx(i_stream_read(ds) == 0, i);
+		test_istream_set_allow_eof(is, TRUE);
+		test_assert_idx(i_stream_read(ds) == -1, i);
+		test_assert_idx(ds->stream_errno == EIO, i);
+		test_assert_idx(strstr(i_stream_get_error(ds),
+				       "footer is longer than data") != NULL, i);
+		i_stream_unref(&ds);
+		i_stream_unref(&is);
+
+		/* Also verify immediate EOF at hdr_len fails with EIO. */
+		test_assert_idx(test_decrypt_stream_buf(
+			enc->data, hdr_len, kp.priv, NULL, &error) == EIO, i);
+
+		/* Also verify a blocking stream truncated at hdr_len fails with EIO. */
+		struct istream *bis = i_stream_create_from_data(enc->data, hdr_len);
+		struct istream *bds = i_stream_create_decrypt(bis, kp.priv);
+		test_assert_idx(i_stream_read(bds) == -1, i);
+		test_assert_idx(bds->stream_errno == EIO, i);
+		i_stream_unref(&bds);
+		i_stream_unref(&bis);
+		buffer_free(&enc);
+	}
+
+	/* Verify a parent buffer smaller than or equal to the 32-byte HMAC
+	   footer fails cleanly on the first read instead of looping forever. */
+	buffer_t *enc = test_encrypt_bytes(kp.pub, LN_aes_256_cbc"-"LN_sha256,
+					   IO_STREAM_ENC_INTEGRITY_HMAC,
+					   payload, sizeof(payload));
+	uint32_t hdr_len = be32_to_cpu_unaligned(
+		CONST_PTR_OFFSET(enc->data,
+				 sizeof(IOSTREAM_CRYPT_MAGIC) + 1 + 4));
+	static const size_t tiny_bufs[] = { 16, 32 };
+	for (size_t i = 0; i < N_ELEMENTS(tiny_bufs); i++) {
+		struct istream *is = test_istream_create_data(enc->data, enc->used);
+		struct istream *ds = i_stream_create_decrypt(is, kp.priv);
+		test_istream_set_allow_eof(is, FALSE);
+		test_istream_set_size(is, hdr_len);
+		test_assert_idx(i_stream_read(ds) == 0, i);
+		test_istream_set_max_buffer_size(is, tiny_bufs[i]);
+		test_istream_set_size(is, enc->used);
+		test_assert_idx(i_stream_read(ds) == -1, i);
+		test_assert_idx(ds->stream_errno == EIO, i);
+		test_assert_idx(strstr(i_stream_get_error(ds),
+				       "input buffer too small for footer") != NULL,
+				i);
+		i_stream_unref(&ds);
+		i_stream_unref(&is);
+	}
+
+	buffer_free(&enc);
+	dcrypt_keypair_unref(&kp);
+	test_end();
+}
+
+static void test_v2_prefilled_parent_and_incremental_feed(void)
+{
+	struct dcrypt_keypair kp;
+	unsigned char big_payload[1024];
+
+	test_begin("test_v2_prefilled_parent_and_incremental_feed");
+	test_load_local_v2_kp(&kp);
+	random_fill(big_payload, sizeof(big_payload));
+
+	/* Pre-filled parent stream (like mail_crypt_is_stream_encrypted()):
+	   parent already read up to max_buffer_size so the first read inside
+	   i_stream_decrypt_read() returns -2. After skipping the header,
+	   decryption must reset the stale -2 and decrypt cleanly. */
+	buffer_t *enc = test_encrypt_bytes(kp.pub, LN_aes_256_cbc"-"LN_sha256,
+					   IO_STREAM_ENC_INTEGRITY_HMAC,
+					   big_payload, sizeof(big_payload));
+	uint32_t hdr_len = be32_to_cpu_unaligned(
+		CONST_PTR_OFFSET(enc->data,
+				 sizeof(IOSTREAM_CRYPT_MAGIC) + 1 + 4));
+	const size_t extra_sizes[] = { 0, 16, 20, 32 };
+	for (size_t i = 0; i < N_ELEMENTS(extra_sizes); i++) {
+		size_t buf_size = hdr_len + extra_sizes[i];
+		struct istream *is = test_istream_create_data(enc->data, enc->used);
+		test_istream_set_max_buffer_size(is, buf_size);
+		test_assert_idx(i_stream_read(is) == (ssize_t)buf_size, i);
+
+		struct istream *ds = i_stream_create_decrypt(is, kp.priv);
+		buffer_t *dec = t_buffer_create(sizeof(big_payload));
+		const unsigned char *ptr;
+		size_t avail;
+		ssize_t ret;
+
+		i_stream_unref(&is);
+		while ((ret = i_stream_read_more(ds, &ptr, &avail)) > 0) {
+			buffer_append(dec, ptr, avail);
+			i_stream_skip(ds, avail);
+		}
+		test_assert_idx(ret == -1, i);
+		test_assert_idx(ds->stream_errno == 0, i);
+		test_assert_idx(dec->used == sizeof(big_payload) &&
+				memcmp(dec->data, big_payload,
+				       sizeof(big_payload)) == 0, i);
+		i_stream_unref(&ds);
+	}
+	buffer_free(&enc);
+
+	/* 1-byte incremental feeding across all integrity modes and edge
+	   payload sizes (0, 1, 15, 16, 17, 32 bytes), including OFB stream
+	   cipher with INTEGRITY_NONE where 0-byte payload produces 0 bytes
+	   of ciphertext after hdr_len. */
+	static const struct {
+		const char *algo;
+		enum io_stream_encrypt_flags flags;
+	} modes[] = {
+		{ LN_aes_256_gcm"-"LN_sha256, IO_STREAM_ENC_INTEGRITY_AEAD },
+		{ LN_aes_256_cbc"-"LN_sha256, IO_STREAM_ENC_INTEGRITY_HMAC },
+		{ LN_aes_256_cbc"-"LN_sha256, IO_STREAM_ENC_INTEGRITY_NONE },
+		{ LN_camellia_192_ofb128"-"LN_sha256, IO_STREAM_ENC_INTEGRITY_NONE },
+	};
+	static const size_t lens[] = { 1, 15, 16, 17, 32 };
+
+	for (size_t m = 0; m < N_ELEMENTS(modes); m++) {
+		for (size_t l = 0; l < N_ELEMENTS(lens); l++) {
+			size_t idx = m * N_ELEMENTS(lens) + l;
+			buffer_t *ebuf = test_encrypt_bytes(
+				kp.pub, modes[m].algo, modes[m].flags,
+				big_payload, lens[l]);
+			struct istream *is =
+				test_istream_create_data(ebuf->data, ebuf->used);
+			struct istream *ds = i_stream_create_decrypt(is, kp.priv);
+			buffer_t *dec = t_buffer_create(lens[l]);
+			const unsigned char *ptr;
+			size_t avail;
+			ssize_t ret = 0;
+
+			test_istream_set_allow_eof(is, FALSE);
+			for (size_t s = 1; s <= ebuf->used; s++) {
+				test_istream_set_size(is, s);
+				if (s == ebuf->used)
+					test_istream_set_allow_eof(is, TRUE);
+				while ((ret = i_stream_read_more(ds, &ptr, &avail)) > 0) {
+					buffer_append(dec, ptr, avail);
+					i_stream_skip(ds, avail);
+				}
+				if (s < ebuf->used)
+					test_assert_idx(ret == 0, idx);
+			}
+			test_assert_idx(ret == -1, idx);
+			test_assert_idx(ds->stream_errno == 0, idx);
+			test_assert_idx(dec->used == lens[l] &&
+					memcmp(dec->data, big_payload,
+					       lens[l]) == 0, idx);
+			i_stream_unref(&ds);
+			i_stream_unref(&is);
+			buffer_free(&ebuf);
+		}
+	}
+
+	/* Genuine 0-byte ciphertext immediately after hdr_len (OFB stream
+	   cipher with INTEGRITY_NONE): 1-byte incremental feeding must reach
+	   clean EOF with 0 decrypted bytes and no 0-byte EVP update call. */
+	buffer_t *ofb = test_encrypt_bytes(
+		kp.pub, LN_camellia_192_ofb128"-"LN_sha256,
+		IO_STREAM_ENC_INTEGRITY_NONE, big_payload, 1);
+	uint32_t ofb_hdr_len = be32_to_cpu_unaligned(
+		CONST_PTR_OFFSET(ofb->data,
+				 sizeof(IOSTREAM_CRYPT_MAGIC) + 1 + 4));
+	test_assert(ofb_hdr_len < ofb->used);
+	struct istream *is0 = test_istream_create_data(ofb->data, ofb_hdr_len);
+	struct istream *ds0 = i_stream_create_decrypt(is0, kp.priv);
+	const unsigned char *ptr0;
+	size_t avail0;
+	ssize_t ret0 = 0;
+	test_istream_set_allow_eof(is0, FALSE);
+	for (size_t s = 1; s <= ofb_hdr_len; s++) {
+		test_istream_set_size(is0, s);
+		if (s == ofb_hdr_len)
+			test_istream_set_allow_eof(is0, TRUE);
+		ret0 = i_stream_read_more(ds0, &ptr0, &avail0);
+		if (s < ofb_hdr_len)
+			test_assert(ret0 == 0);
+	}
+	test_assert(ret0 == -1);
+	test_assert(ds0->stream_errno == 0);
+	i_stream_unref(&ds0);
+	i_stream_unref(&is0);
+	buffer_free(&ofb);
+
+	dcrypt_keypair_unref(&kp);
+	test_end();
+}
+
 /* test which module dir to use */
 static const char *get_module_dir(void)
 {
@@ -793,6 +1152,9 @@ int main(void)
 		test_read_0_to_400_byte_garbage,
 		test_read_large_header,
 		test_read_garbage,
+		test_v2_header_bounds_and_short_integrity_none,
+		test_v2_truncated_after_header_mac_required,
+		test_v2_prefilled_parent_and_incremental_feed,
 		NULL
 	};
 
