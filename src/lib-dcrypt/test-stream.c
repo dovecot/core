@@ -1533,6 +1533,57 @@ static void test_v2_header_invalid_rounds(void)
 	test_end();
 }
 
+static void test_sym_encrypt_decrypt_roundtrip(void)
+{
+	struct dcrypt_context_symmetric *enc_ctx, *dec_ctx;
+	unsigned char key[32], iv[16], payload[128];
+	const char *error;
+
+	test_begin("test_sym_encrypt_decrypt_roundtrip");
+	random_fill(key, sizeof(key));
+	random_fill(iv, sizeof(iv));
+	random_fill(payload, sizeof(payload));
+
+	test_assert(dcrypt_ctx_sym_create(LN_aes_256_cbc, DCRYPT_MODE_ENCRYPT,
+					  &enc_ctx, &error));
+	dcrypt_ctx_sym_set_key(enc_ctx, key, sizeof(key));
+	dcrypt_ctx_sym_set_iv(enc_ctx, iv, sizeof(iv));
+
+	buffer_t *ct = buffer_create_dynamic(default_pool, 256);
+	struct ostream *os = o_stream_create_buffer(ct);
+	struct ostream *os_sym = o_stream_create_sym_encrypt(os, enc_ctx);
+	o_stream_nsend(os_sym, payload, sizeof(payload));
+	test_assert(os_sym->stream_errno == 0);
+	test_assert(o_stream_finish(os_sym) > 0);
+	test_assert(os_sym->stream_errno == 0);
+	o_stream_unref(&os);
+	o_stream_unref(&os_sym);
+
+	test_assert(dcrypt_ctx_sym_create(LN_aes_256_cbc, DCRYPT_MODE_DECRYPT,
+					  &dec_ctx, &error));
+	dcrypt_ctx_sym_set_key(dec_ctx, key, sizeof(key));
+	dcrypt_ctx_sym_set_iv(dec_ctx, iv, sizeof(iv));
+
+	struct istream *is = test_istream_create_data(ct->data, ct->used);
+	struct istream *ds = i_stream_create_sym_decrypt(is, dec_ctx);
+	buffer_t *dec = t_buffer_create(sizeof(payload));
+	const unsigned char *ptr;
+	size_t avail;
+
+	i_stream_unref(&is);
+	while (i_stream_read_more(ds, &ptr, &avail) > 0) {
+		buffer_append(dec, ptr, avail);
+		i_stream_skip(ds, avail);
+	}
+	test_assert(ds->stream_errno == 0);
+	test_assert(dec->used == sizeof(payload) &&
+		    memcmp(dec->data, payload, sizeof(payload)) == 0);
+
+	i_stream_unref(&ds);
+	buffer_free(&ct);
+	test_end();
+}
+
 /* test which module dir to use */
 static const char *get_module_dir(void)
 {
@@ -1593,6 +1644,7 @@ int main(void)
 		test_v2_header_zero_iv_cipher,
 		test_v2_header_multi_key,
 		test_v2_header_invalid_rounds,
+		test_sym_encrypt_decrypt_roundtrip,
 		NULL
 	};
 
