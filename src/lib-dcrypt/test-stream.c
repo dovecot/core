@@ -1166,6 +1166,83 @@ static void test_v2_header_invalid_der(void)
 	test_end();
 }
 
+static int
+null_key_cb(const char *digest ATTR_UNUSED,
+	    struct dcrypt_private_key **priv_key_r,
+	    const char **error_r ATTR_UNUSED,
+	    void *context ATTR_UNUSED)
+{
+	*priv_key_r = NULL;
+	return 1;
+}
+
+static void test_v1_header_bounds_and_key_id(void)
+{
+	struct dcrypt_keypair kp;
+	const unsigned char payload[32] = "v1-header-bounds-test-payload-01";
+	const char *error;
+
+	test_begin("test_v1_header_bounds_and_key_id");
+	test_load_local_v2_kp(&kp);
+
+	buffer_t *enc = test_encrypt_bytes(kp.pub, "<unused>",
+					   IO_STREAM_ENC_VERSION_1,
+					   payload, sizeof(payload));
+
+	/* Shorten keydata_len to 10 bytes: TLV parsing must not read past
+	   keydata_len into the remaining header/ciphertext bytes. */
+	buffer_t *short_kd = buffer_create_dynamic(default_pool, enc->used);
+	buffer_append(short_kd, enc->data, enc->used);
+	unsigned char *w = buffer_get_modifiable_data(short_kd, NULL);
+	uint16_t tiny_kdlen = cpu16_to_be(10);
+	memcpy(w + sizeof(IOSTREAM_CRYPT_MAGIC) + 1, &tiny_kdlen, sizeof(tiny_kdlen));
+	int err = test_decrypt_stream_buf(short_kd->data, short_kd->used,
+					  kp.priv, NULL, &error);
+	test_assert(err == EIO || err == EPIPE);
+	buffer_free(&short_kd);
+
+	/* Replace the 32-byte public key digest TLV with a 1-byte prefix of the
+	   real digest: must be rejected instead of prefix-matching. */
+	const unsigned char *raw = enc->data;
+	size_t pos = sizeof(IOSTREAM_CRYPT_MAGIC) + 1 + 2;
+	uint16_t eph_len = be16_to_cpu_unaligned(raw + pos);
+	size_t digest_off = pos + 2 + eph_len;
+	uint16_t digest_len = be16_to_cpu_unaligned(raw + digest_off);
+	test_assert(digest_len == 32);
+
+	buffer_t *prefix_id = buffer_create_dynamic(default_pool, enc->used);
+	uint16_t orig_kdlen = be16_to_cpu_unaligned(
+		raw + sizeof(IOSTREAM_CRYPT_MAGIC) + 1);
+	uint16_t new_kdlen = cpu16_to_be((uint16_t)(orig_kdlen - (digest_len - 1)));
+	uint16_t one = cpu16_to_be(1);
+
+	buffer_append(prefix_id, raw, sizeof(IOSTREAM_CRYPT_MAGIC) + 1);
+	buffer_append(prefix_id, &new_kdlen, sizeof(new_kdlen));
+	buffer_append(prefix_id, raw + pos, digest_off - pos);
+	buffer_append(prefix_id, &one, sizeof(one));
+	buffer_append(prefix_id, raw + digest_off + 2, 1);
+	buffer_append(prefix_id, raw + digest_off + 2 + digest_len,
+		      enc->used - (digest_off + 2 + digest_len));
+
+	test_assert(test_decrypt_stream_buf(prefix_id->data, prefix_id->used,
+					    kp.priv, NULL, &error) == EIO);
+	test_assert(strstr(error, "Private key not available") != NULL);
+
+	/* Key callback returning > 0 with NULL priv_key must fail cleanly. */
+	struct istream *is = test_istream_create_data(enc->data, enc->used);
+	struct istream *ds = i_stream_create_decrypt_callback(is, null_key_cb, NULL);
+	i_stream_unref(&is);
+	test_assert(i_stream_read(ds) == -1);
+	test_assert(ds->stream_errno == EIO);
+	test_assert(strstr(i_stream_get_error(ds), "Private key not available") != NULL);
+	i_stream_unref(&ds);
+
+	buffer_free(&prefix_id);
+	buffer_free(&enc);
+	dcrypt_keypair_unref(&kp);
+	test_end();
+}
+
 /* test which module dir to use */
 static const char *get_module_dir(void)
 {
@@ -1221,6 +1298,7 @@ int main(void)
 		test_v2_truncated_after_header_mac_required,
 		test_v2_prefilled_parent_and_incremental_feed,
 		test_v2_header_invalid_der,
+		test_v1_header_bounds_and_key_id,
 		NULL
 	};
 

@@ -109,8 +109,10 @@ i_stream_decrypt_read_header_v1(struct decrypt_istream *stream,
 		return 0;
 	}
 
-	data+=2;
-	mlen-=2;
+	data += 2;
+	/* Confine TLV parsing strictly to the declared keydata_len bytes so
+	   a malformed header cannot read into the ciphertext that follows. */
+	mlen = keydata_len;
 
 	while (i < 4 && mlen > 2) {
 		memcpy(&len, data, 2);
@@ -168,7 +170,7 @@ i_stream_decrypt_read_header_v1(struct decrypt_istream *stream,
 						    error);
 				return -1;
 			}
-			if (ret == 0) {
+			if (ret == 0 || stream->priv_key == NULL) {
 				io_stream_set_error(&stream->istream.iostream,
 						    "Private key not available");
 				return -1;
@@ -187,8 +189,8 @@ i_stream_decrypt_read_header_v1(struct decrypt_istream *stream,
 				    "Cannot get public key hash: %s", error);
 		return -1;
 	} else {
-		if (memcmp(digest_pos, check->data,
-			   I_MIN(digest_len,check->used)) != 0) {
+		if (digest_len != check->used ||
+		    memcmp(digest_pos, check->data, check->used) != 0) {
 			io_stream_set_error(&stream->istream.iostream,
 					    "Private key not available");
 			return -1;
