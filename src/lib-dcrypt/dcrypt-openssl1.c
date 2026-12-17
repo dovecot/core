@@ -488,6 +488,11 @@ dcrypt_openssl_ctx_sym_init(struct dcrypt_context_symmetric *ctx,
 	EVP_CIPHER_CTX_set_padding(ctx->ctx, ctx->padding);
 	len = 0;
 	if (ctx->aad != NULL) {
+		if ((EVP_CIPHER_flags(ctx->cipher) &
+		     EVP_CIPH_FLAG_AEAD_CIPHER) == 0) {
+			*error_r = "AAD is only supported with AEAD ciphers";
+			return FALSE;
+		}
 		ec = EVP_CipherUpdate(ctx->ctx, NULL, &len,
 				      ctx->aad, ctx->aad_len);
 	}
@@ -522,8 +527,10 @@ dcrypt_openssl_ctx_sym_update(struct dcrypt_context_symmetric *ctx,
 	buf = buffer_append_space_unsafe(result, data_len + block_size);
 	outl = 0;
 	if (EVP_CipherUpdate
-		(ctx->ctx, buf, &outl, data, data_len) != 1)
+		(ctx->ctx, buf, &outl, data, data_len) != 1) {
+		buffer_set_used_size(result, buf_used);
 		return dcrypt_openssl_error(error_r);
+	}
 	buffer_set_used_size(result, buf_used + outl);
 	return TRUE;
 }
@@ -578,6 +585,8 @@ dcrypt_openssl_ctx_sym_final(struct dcrypt_context_symmetric *ctx,
 						 EVP_GCM_TLS_TAG_LEN, ctx->tag);
 			ctx->tag_len = EVP_GCM_TLS_TAG_LEN;
 		}
+	} else {
+		buffer_set_used_size(result, buf_used);
 	}
 
 	if (ec == 0)
@@ -973,9 +982,17 @@ dcrypt_openssl_pbkdf2(const unsigned char *password, size_t password_len,
 		      const char **error_r)
 {
 	int ret;
-	i_assert(rounds > 0);
 	i_assert(result_len > 0);
 	i_assert(result != NULL);
+	if (rounds == 0 || rounds > INT_MAX) {
+		*error_r = "Invalid PBKDF2 rounds";
+		return FALSE;
+	}
+	if (password_len > INT_MAX || salt_len > INT_MAX ||
+	    result_len > INT_MAX) {
+		*error_r = "PBKDF2 parameter too large";
+		return FALSE;
+	}
 	/* determine MD */
 	const EVP_MD* md = EVP_get_digestbyname(hash);
 	if (md == NULL) {
@@ -984,11 +1001,12 @@ dcrypt_openssl_pbkdf2(const unsigned char *password, size_t password_len,
 	}
 
 	unsigned char buffer[result_len];
-	if ((ret = PKCS5_PBKDF2_HMAC((const char*)password, password_len,
-				     salt, salt_len, rounds,
-				     md, result_len, buffer)) == 1) {
+	if ((ret = PKCS5_PBKDF2_HMAC((const char*)password, (int)password_len,
+				     salt, (int)salt_len, (int)rounds,
+				     md, (int)result_len, buffer)) == 1) {
 		buffer_append(result, buffer, result_len);
 	}
+	safe_memset(buffer, 0, result_len);
 	if (ret != 1)
 		return dcrypt_openssl_error(error_r);
 	return TRUE;
@@ -1328,8 +1346,8 @@ dcrypt_openssl_cipher_key_dovecot_v2(const char *cipher,
 			memcpy(tag, CONST_PTR_OFFSET(input->data,
 					input_size - sizeof(tag)), sizeof(tag));
 			input_size -= sizeof(tag);
+			dcrypt_openssl_ctx_sym_set_tag(dctx, tag, sizeof(tag));
 		}
-		dcrypt_openssl_ctx_sym_set_tag(dctx, tag, sizeof(tag));
 	}
 
 	if (!res ||
@@ -1394,6 +1412,7 @@ dcrypt_openssl_load_private_key_dovecot_v2(struct dcrypt_private_key **key_r,
 	if (enctype == DCRYPT_DOVECOT_KEY_ENCRYPT_NONE) {
 		if (hex_to_binary(input[3], key_data) != 0) {
 			*error_r = "Corrupted data";
+			return FALSE;
 		}
 	} else if (enctype == DCRYPT_DOVECOT_KEY_ENCRYPT_PK) {
 		if (dec_key == NULL) {
@@ -1402,7 +1421,8 @@ dcrypt_openssl_load_private_key_dovecot_v2(struct dcrypt_private_key **key_r,
 		}
 		unsigned int rounds;
 		struct dcrypt_public_key *pubkey = NULL;
-		if (str_to_uint(input[6], &rounds) != 0) {
+		if (str_to_uint(input[6], &rounds) != 0 ||
+		    rounds == 0 || rounds > DCRYPT_MAX_PBKDF2_ROUNDS) {
 			*error_r = "Corrupted data";
 			return FALSE;
 		}
@@ -1472,7 +1492,8 @@ dcrypt_openssl_load_private_key_dovecot_v2(struct dcrypt_private_key **key_r,
 			return FALSE;
 		}
 		unsigned int rounds;
-		if (str_to_uint(input[6], &rounds) != 0) {
+		if (str_to_uint(input[6], &rounds) != 0 ||
+		    rounds == 0 || rounds > DCRYPT_MAX_PBKDF2_ROUNDS) {
 			*error_r = "Corrupted data";
 			return FALSE;
 		}
@@ -3553,15 +3574,18 @@ dcrypt_openssl_oid2name(const unsigned char *oid, size_t oid_len,
 		dcrypt_openssl_error(error_r);
 		return NULL;
 	}
+	int nid = OBJ_obj2nid(obj);
 #ifdef OBJ_CHACHA20_POLY1305_MISSING
 	if (OBJ_cmp(obj, CHACHA20_POLY1305_OBJ) == 0)
 		name = LN_chacha20_poly1305;
 	else
-		name = OBJ_nid2sn(OBJ_obj2nid(obj));
+		name = (nid == NID_undef ? NULL : OBJ_nid2sn(nid));
 #else
-	name = OBJ_nid2sn(OBJ_obj2nid(obj));
+	name = (nid == NID_undef ? NULL : OBJ_nid2sn(nid));
 #endif
 	ASN1_OBJECT_free(obj);
+	if (name == NULL)
+		*error_r = "Unknown OID";
 	return name;
 }
 

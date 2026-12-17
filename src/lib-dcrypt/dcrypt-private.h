@@ -2,11 +2,18 @@
 #define DCRYPT_PRIVATE_H
 
 struct module;
+struct json_tree;
 
 #include "dcrypt.h"
 
 #define DCRYPT_DOVECOT_KEY_ENCRYPT_HASH "sha256"
 #define DCRYPT_DOVECOT_KEY_ENCRYPT_ROUNDS 2048
+/* Upper bound for PBKDF2 iteration counts accepted from untrusted stream
+   headers and serialized keys (2 * 1024 * 1024). Accommodates OWASP-recommended
+   600,000 and 1,000,000-iteration PBKDF2-HMAC-SHA256 keys while staying >1000x
+   below INT_MAX for OpenSSL's int iter parameter and preventing unbounded
+   CPU exhaustion. */
+#define DCRYPT_MAX_PBKDF2_ROUNDS 2097152U
 
 #define DCRYPT_DOVECOT_KEY_ENCRYPT_NONE 0
 #define DCRYPT_DOVECOT_KEY_ENCRYPT_PK 1
