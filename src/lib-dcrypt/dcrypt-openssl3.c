@@ -1176,9 +1176,17 @@ dcrypt_openssl_pbkdf2(const unsigned char *password, size_t password_len,
 		      const char **error_r)
 {
 	int ret;
-	i_assert(rounds > 0);
 	i_assert(result_len > 0);
 	i_assert(result != NULL);
+	if (rounds == 0 || rounds > INT_MAX) {
+		*error_r = "Invalid PBKDF2 rounds";
+		return FALSE;
+	}
+	if (password_len > INT_MAX || salt_len > INT_MAX ||
+	    result_len > INT_MAX) {
+		*error_r = "PBKDF2 parameter too large";
+		return FALSE;
+	}
 	/* determine MD */
 	const EVP_MD *md = EVP_get_digestbyname(hash);
 	if (md == NULL) {
@@ -1187,11 +1195,12 @@ dcrypt_openssl_pbkdf2(const unsigned char *password, size_t password_len,
 	}
 
 	unsigned char buffer[result_len];
-	if ((ret = PKCS5_PBKDF2_HMAC((const char*)password, password_len,
-				     salt, salt_len, rounds,
-				     md, result_len, buffer)) == 1) {
+	if ((ret = PKCS5_PBKDF2_HMAC((const char*)password, (int)password_len,
+				     salt, (int)salt_len, (int)rounds,
+				     md, (int)result_len, buffer)) == 1) {
 		buffer_append(result, buffer, result_len);
 	}
+	safe_memset(buffer, 0, result_len);
 	if (ret != 1)
 		return dcrypt_openssl_error(error_r);
 	return TRUE;
@@ -1586,7 +1595,8 @@ dcrypt_openssl_load_private_key_dovecot_v2(struct dcrypt_private_key **key_r,
 		}
 		unsigned int rounds;
 		struct dcrypt_public_key *pubkey = NULL;
-		if (str_to_uint(input[6], &rounds) != 0) {
+		if (str_to_uint(input[6], &rounds) != 0 ||
+		    rounds == 0 || rounds > DCRYPT_MAX_PBKDF2_ROUNDS) {
 			*error_r = "Corrupted data";
 			return FALSE;
 		}
@@ -1660,7 +1670,8 @@ dcrypt_openssl_load_private_key_dovecot_v2(struct dcrypt_private_key **key_r,
 			return FALSE;
 		}
 		unsigned int rounds;
-		if (str_to_uint(input[6], &rounds) != 0) {
+		if (str_to_uint(input[6], &rounds) != 0 ||
+		    rounds == 0 || rounds > DCRYPT_MAX_PBKDF2_ROUNDS) {
 			*error_r = "Corrupted data";
 			return FALSE;
 		}

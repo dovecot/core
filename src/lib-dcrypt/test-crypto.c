@@ -5,6 +5,7 @@
 #include "buffer.h"
 #include "str.h"
 #include "dcrypt.h"
+#include "dcrypt-private.h"
 #include "dcrypt-iostream.h"
 #include "ostream.h"
 #include "ostream-encrypt.h"
@@ -3106,6 +3107,157 @@ static void test_kem_keypair(void)
 	} T_END;
 }
 
+static const char *
+test_replace_v2_key_rounds(const char *key_str, const char *new_rounds)
+{
+	const char **fields = t_strsplit(key_str, ":");
+
+	test_assert(str_array_length(fields) >= 9);
+	fields[6] = new_rounds;
+	return t_strarray_join(fields, ":");
+}
+
+static void test_pbkdf2_hardening(void)
+{
+	struct dcrypt_keypair kp, wrap_kp;
+	struct dcrypt_private_key *loaded = NULL;
+	const char *error = NULL;
+	buffer_t *res = t_buffer_create(64);
+
+	test_begin("test_pbkdf2_hardening");
+
+	/* dcrypt_pbkdf2 must reject rounds == 0 and rounds > INT_MAX cleanly. */
+	test_assert(!dcrypt_pbkdf2((const unsigned char *)"pw", 2,
+				   (const unsigned char *)"salt", 4,
+				   "sha256", 0, res, 32, &error));
+	test_assert(error != NULL);
+	error = NULL;
+	test_assert(!dcrypt_pbkdf2((const unsigned char *)"pw", 2,
+				   (const unsigned char *)"salt", 4,
+				   "sha256", (unsigned int)INT_MAX + 1U,
+				   res, 32, &error));
+	test_assert(error != NULL);
+
+	/* v2 encrypted private keys with rounds == 0 or rounds > cap must be
+	   rejected cleanly rather than asserting or running excessive work. */
+	test_assert(dcrypt_keypair_generate(&kp, DCRYPT_KEY_EC, 0,
+					    SN_X9_62_prime256v1, &error));
+	test_assert(dcrypt_keypair_generate(&wrap_kp, DCRYPT_KEY_EC, 0,
+					    SN_X9_62_prime256v1, &error));
+
+	string_t *pw_key = t_str_new(256);
+	test_assert(dcrypt_key_store_private(kp.priv, DCRYPT_FORMAT_DOVECOT,
+					     "aes-256-gcm", pw_key,
+					     "secret", NULL, &error));
+	const char *over_cap = t_strdup_printf("%u", DCRYPT_MAX_PBKDF2_ROUNDS + 1U);
+	const char *const bad_rounds[] = { "0", over_cap, "4294967295" };
+	for (size_t i = 0; i < N_ELEMENTS(bad_rounds); i++) {
+		const char *bad_key =
+			test_replace_v2_key_rounds(str_c(pw_key), bad_rounds[i]);
+		error = NULL;
+		test_assert_idx(!dcrypt_key_load_private(&loaded, bad_key,
+							 "secret", NULL, &error), i);
+		test_assert_idx(loaded == NULL && error != NULL, i);
+	}
+
+	string_t *pk_key = t_str_new(256);
+	test_assert(dcrypt_key_store_private(kp.priv, DCRYPT_FORMAT_DOVECOT,
+					     "ecdh-aes-256-gcm", pk_key,
+					     NULL, wrap_kp.pub, &error));
+	for (size_t i = 0; i < N_ELEMENTS(bad_rounds); i++) {
+		const char *bad_key =
+			test_replace_v2_key_rounds(str_c(pk_key), bad_rounds[i]);
+		error = NULL;
+		test_assert_idx(!dcrypt_key_load_private(&loaded, bad_key,
+							 NULL, wrap_kp.priv,
+							 &error), i);
+		test_assert_idx(loaded == NULL && error != NULL, i);
+	}
+
+	/* Verify OWASP-recommended 600,000 and DCRYPT_MAX_PBKDF2_ROUNDS pass
+	   the rounds cap on both PK and PASSWORD key formats without burning
+	   seconds in PBKDF2 under CI/Valgrind. */
+	const char *max_cap = t_strdup_printf("%u", DCRYPT_MAX_PBKDF2_ROUNDS);
+	const char *const ok_rounds[] = { "600000", max_cap };
+	for (size_t i = 0; i < N_ELEMENTS(ok_rounds); i++) {
+		/* PK path: wrong unwrap key fails with "No private key
+		   available" strictly after the rounds check passes. */
+		const char *ok_pk =
+			test_replace_v2_key_rounds(str_c(pk_key), ok_rounds[i]);
+		error = NULL;
+		test_assert_idx(!dcrypt_key_load_private(&loaded, ok_pk,
+							 NULL, kp.priv,
+							 &error), i);
+		test_assert_idx(loaded == NULL && error != NULL &&
+				strstr(error, "No private key available") != NULL, i);
+
+		/* PASSWORD path: invalid cipher fails strictly after the
+		   rounds check passes. */
+		const char *ok_pw =
+			test_replace_v2_key_rounds(str_c(pw_key), ok_rounds[i]);
+		const char **pw_fields = t_strsplit(ok_pw, ":");
+		test_assert_idx(str_array_length(pw_fields) == 9, i);
+		pw_fields[3] = "invalid-cipher";
+		const char *ok_pw_bad_cipher = t_strarray_join(pw_fields, ":");
+		error = NULL;
+		test_assert_idx(!dcrypt_key_load_private(&loaded,
+							 ok_pw_bad_cipher,
+							 "secret", NULL,
+							 &error), i);
+		test_assert_idx(loaded == NULL && error != NULL &&
+				strstr(error, "Corrupted data") == NULL, i);
+	}
+
+	/* End-to-end non-default PBKDF2 iteration count decrypt roundtrip
+	   (10,000 rounds keeps CI/Valgrind execution fast). */
+	string_t *plain_key = t_str_new(256);
+	test_assert(dcrypt_key_store_private(kp.priv, DCRYPT_FORMAT_DOVECOT,
+					     NULL, plain_key, NULL, NULL,
+					     &error));
+	const char **pfields = t_strsplit(str_c(plain_key), ":");
+	test_assert(str_array_length(pfields) == 5);
+	buffer_t *raw_key = t_buffer_create(128);
+	test_assert(hex_to_binary(pfields[3], raw_key) == 0);
+
+	const unsigned char salt[16] = "0123456789abcdef";
+	struct dcrypt_context_symmetric *ectx;
+	test_assert(dcrypt_ctx_sym_create("aes-256-gcm", DCRYPT_MODE_ENCRYPT,
+					  &ectx, &error));
+	size_t klen = dcrypt_ctx_sym_get_key_length(ectx);
+	size_t ivlen = dcrypt_ctx_sym_get_iv_length(ectx);
+	buffer_set_used_size(res, 0);
+	test_assert(dcrypt_pbkdf2((const unsigned char *)"secret", 6,
+				  salt, sizeof(salt), "sha256", 10000,
+				  res, (unsigned int)(klen + ivlen), &error));
+	test_assert(res->used == klen + ivlen);
+	dcrypt_ctx_sym_set_key(ectx, res->data, klen);
+	dcrypt_ctx_sym_set_iv(ectx, CONST_PTR_OFFSET(res->data, klen), ivlen);
+	buffer_t *ct = t_buffer_create(128);
+	test_assert(dcrypt_ctx_sym_init(ectx, &error));
+	test_assert(dcrypt_ctx_sym_update(ectx, raw_key->data, raw_key->used,
+					  ct, &error));
+	test_assert(dcrypt_ctx_sym_final(ectx, ct, &error));
+	test_assert(dcrypt_ctx_sym_get_tag(ectx, ct));
+	dcrypt_ctx_sym_destroy(&ectx);
+
+	const char *custom_rounds_key = t_strdup_printf(
+		"2:%s:2:aes-256-gcm:%s:sha256:10000:%s:%s",
+		pfields[1],
+		binary_to_hex(salt, sizeof(salt)),
+		binary_to_hex(ct->data, ct->used),
+		pfields[4]);
+	error = NULL;
+	test_assert(dcrypt_key_load_private(&loaded, custom_rounds_key,
+					    "secret", NULL, &error));
+	test_assert(loaded != NULL);
+	if (loaded != NULL)
+		dcrypt_key_unref_private(&loaded);
+
+	dcrypt_keypair_unref(&kp);
+	dcrypt_keypair_unref(&wrap_kp);
+	test_end();
+}
+
 /* test which module dir to use */
 static const char *get_module_dir(void)
 {
@@ -3185,6 +3337,7 @@ int main(void)
 #endif
 		test_kem_key_load,
 		test_kem_keypair,
+		test_pbkdf2_hardening,
 		NULL
 	};
 

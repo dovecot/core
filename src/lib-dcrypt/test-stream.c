@@ -4,6 +4,7 @@
 #include "buffer.h"
 #include "str.h"
 #include "dcrypt.h"
+#include "dcrypt-private.h"
 #include "dcrypt-iostream.h"
 #include "ostream.h"
 #include "ostream-encrypt.h"
@@ -1478,6 +1479,60 @@ static void test_v2_header_multi_key(void)
 	test_end();
 }
 
+static void test_v2_header_invalid_rounds(void)
+{
+	struct dcrypt_keypair kp;
+	const unsigned char payload[16] = "test-rounds-data";
+	const char *error;
+
+	test_begin("test_v2_header_invalid_rounds");
+	test_load_local_v2_kp(&kp);
+
+	buffer_t *enc = test_encrypt_bytes(kp.pub, LN_aes_256_gcm"-"LN_sha256,
+					   IO_STREAM_ENC_INTEGRITY_AEAD,
+					   payload, sizeof(payload));
+	size_t rounds_off, kdlen_off;
+	uint32_t hdr_len;
+	test_v2_find_header_offsets(enc, &rounds_off, &kdlen_off, &hdr_len);
+
+	static const uint32_t bad_rounds[] = {
+		0,
+		DCRYPT_MAX_PBKDF2_ROUNDS + 1,
+		UINT32_MAX,
+	};
+	for (size_t i = 0; i < N_ELEMENTS(bad_rounds); i++) {
+		unsigned char *w = buffer_get_modifiable_data(enc, NULL);
+		uint32_t be_rounds = cpu32_to_be(bad_rounds[i]);
+		memcpy(w + rounds_off, &be_rounds, sizeof(be_rounds));
+
+		test_assert_idx(test_decrypt_stream_buf(
+			enc->data, enc->used, kp.priv, NULL, &error) == EIO, i);
+		test_assert_idx(strstr(error, "invalid PBKDF2 rounds") != NULL, i);
+	}
+
+	/* Verify OWASP-compliant 600,000, 1,000,000, and max-cap rounds pass
+	   the header rounds check without triggering PBKDF2 work (no_op_cb
+	   fails with "no private key available" after the rounds validation). */
+	static const uint32_t ok_rounds[] = {
+		600000,
+		1000000,
+		DCRYPT_MAX_PBKDF2_ROUNDS,
+	};
+	for (size_t i = 0; i < N_ELEMENTS(ok_rounds); i++) {
+		unsigned char *w = buffer_get_modifiable_data(enc, NULL);
+		uint32_t be_rounds = cpu32_to_be(ok_rounds[i]);
+		memcpy(w + rounds_off, &be_rounds, sizeof(be_rounds));
+		test_assert_idx(test_decrypt_stream_buf(
+			enc->data, enc->used, NULL, NULL, &error) == EIO, i);
+		test_assert_idx(strstr(error, "invalid PBKDF2 rounds") == NULL, i);
+		test_assert_idx(strstr(error, "no private key available") != NULL, i);
+	}
+
+	buffer_free(&enc);
+	dcrypt_keypair_unref(&kp);
+	test_end();
+}
+
 /* test which module dir to use */
 static const char *get_module_dir(void)
 {
@@ -1537,6 +1592,7 @@ int main(void)
 		test_v2_header_kdlen_and_flags,
 		test_v2_header_zero_iv_cipher,
 		test_v2_header_multi_key,
+		test_v2_header_invalid_rounds,
 		NULL
 	};
 

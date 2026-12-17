@@ -8,6 +8,7 @@
 #include "sha2.h"
 #include "memarea.h"
 #include "dcrypt.h"
+#include "dcrypt-private.h"
 #include "istream.h"
 #include "istream-decrypt.h"
 #include "istream-private.h"
@@ -705,6 +706,12 @@ i_stream_decrypt_header_contents(struct decrypt_istream *stream,
 	uint32_t rounds;
 	if (!get_msb32(&data, end, &rounds))
 		return 0;
+	if (rounds == 0 || rounds > DCRYPT_MAX_PBKDF2_ROUNDS) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Decryption error: "
+				    "invalid PBKDF2 rounds %"PRIu32, rounds);
+		return -1;
+	}
 	/* read key data length */
 	uint32_t kdlen;
 	if (!get_msb32(&data, end, &kdlen))
