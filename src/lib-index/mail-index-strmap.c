@@ -83,6 +83,7 @@ struct mail_index_strmap_read_context {
 	unsigned int rec_size;
 
 	bool too_large_uids:1;
+	bool read_first_rec:1;
 };
 
 struct mail_index_strmap_view_sync {
@@ -416,16 +417,18 @@ mail_index_strmap_read_packed(struct mail_index_strmap_read_context *ctx,
 	size_t size;
 	int ret;
 
+	if (ctx->input->v_offset >= ctx->end_offset)
+		return -1;
 	ret = i_stream_read_bytes(ctx->input, &data, &size, sizeof(*num_r));
 	if (ret <= 0)
 		return ret;
 
-	if (ctx->input->v_offset + size > ctx->end_offset)
-		size = ctx->end_offset - ctx->input->v_offset;
+	if (size > ctx->end_offset - ctx->input->v_offset)
+		size = (size_t)(ctx->end_offset - ctx->input->v_offset);
 	bytes = p = (const uint8_t *)data;
 	end = bytes + size;
 
-	if (mail_index_unpack_num(&p, end, num_r) <  0)
+	if (mail_index_unpack_num(&p, end, num_r) < 0)
 		return -1;
 	i_stream_skip(ctx->input, p - bytes);
 	return 1;
@@ -485,12 +488,19 @@ mail_index_strmap_read_rec_first(struct mail_index_strmap_read_context *ctx,
 	if (mail_index_strmap_read_packed(ctx, &n) <= 0)
 		return -1;
 	count = n < 2 ? n + 1 : n;
-	/* check that rec_size fits */
+	/* check that rec_size fits and stays within the current block */
 	if (UINT_MAX / (sizeof(ctx->rec.str_idx) + sizeof(*hash_r)) < count)
+		return -1;
+	ctx->rec_size = count * (sizeof(ctx->rec.str_idx) + sizeof(*hash_r));
+	if (ctx->input->v_offset > ctx->end_offset ||
+	    ctx->rec_size > ctx->end_offset - ctx->input->v_offset)
+		return -1;
+	/* Keep total_ref_count < UINT32_MAX so highest_str_idx + 1 cannot
+	   wrap next_str_idx to 0. */
+	if (count >= UINT32_MAX - ctx->view->total_ref_count)
 		return -1;
 	ctx->view->total_ref_count += count;
 
-	ctx->rec_size = count * (sizeof(ctx->rec.str_idx) + sizeof(*hash_r));
 	ret = mail_index_strmap_uid_exists(ctx, ctx->rec.uid);
 	if (ret < 0)
 		return -1;
@@ -567,7 +577,8 @@ strmap_read_block_init(struct mail_index_strmap_view *view,
 	uint32_t block_size, seq1, seq2;
 	int ret;
 
-	if (view->last_read_uid + 1 >= view->view->map->hdr.next_uid) {
+	if (view->last_read_uid == UINT32_MAX ||
+	    view->last_read_uid + 1 >= view->view->map->hdr.next_uid) {
 		/* come back later when we know about the new UIDs */
 		return 0;
 	}
@@ -623,14 +634,20 @@ strmap_read_block_next(struct mail_index_strmap_read_context *ctx,
 
 	/* get next UID */
 	do {
-		if (ctx->input->v_offset == ctx->end_offset) {
+		if (ctx->input->v_offset >= ctx->end_offset) {
 			/* this block is done */
-			return 0;
+			return ctx->input->v_offset == ctx->end_offset ? 0 : -1;
 		}
 		if (mail_index_strmap_read_packed(ctx, &uid_diff) <= 0)
 			return -1;
+		if (ctx->read_first_rec && uid_diff == 0)
+			return -1;
+		if (uid_diff > UINT32_MAX - ctx->rec.uid ||
+		    ctx->rec.uid + uid_diff == UINT32_MAX)
+			return -1;
 
 		ctx->rec.uid += uid_diff;
+		ctx->read_first_rec = TRUE;
 		ret = mail_index_strmap_read_rec_first(ctx, hash_r);
 	} while (ret == 0);
 	return ret;

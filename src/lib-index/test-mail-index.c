@@ -6,6 +6,7 @@
 #include "test-common.h"
 #include "test-mail-index.h"
 #include "mail-index-alloc-cache.h"
+#include "mail-index-strmap.h"
 #include "mail-transaction-log-private.h"
 
 static void test_mail_index_rotate(void)
@@ -2009,6 +2010,170 @@ static void test_mail_index_alloc_cache_in_memory(void)
 	test_end();
 }
 
+static bool
+test_strmap_key_cmp(const char *key ATTR_UNUSED,
+		    const struct mail_index_strmap_rec *rec ATTR_UNUSED,
+		    void *context ATTR_UNUSED)
+{
+	return FALSE;
+}
+
+static int
+test_strmap_rec_cmp(const struct mail_index_strmap_rec *rec1 ATTR_UNUSED,
+		    const struct mail_index_strmap_rec *rec2 ATTR_UNUSED,
+		    void *context ATTR_UNUSED)
+{
+	return 0;
+}
+
+static void
+test_strmap_remap(const uint32_t *idx_map ATTR_UNUSED,
+		  unsigned int old_count ATTR_UNUSED,
+		  unsigned int new_count ATTR_UNUSED,
+		  void *context ATTR_UNUSED)
+{
+}
+
+static void test_mail_index_strmap_corruption(void)
+{
+	struct mail_index *index;
+	struct mail_index_view *view;
+	struct mail_index_transaction *trans;
+	struct mail_index_strmap *strmap;
+	struct mail_index_strmap_view *sview;
+	struct mail_index_strmap_view_sync *ssync;
+	const ARRAY_TYPE(mail_index_strmap_rec) *recs;
+	const struct hash2_table *hash;
+	struct mail_index_strmap_header hdr;
+	buffer_t *buf;
+	uint32_t seq, uid_validity = 12345, last_uid = 0;
+
+	test_begin("mail index strmap corruption");
+
+	index = test_mail_index_init(TRUE);
+	view = mail_index_view_open(index);
+	trans = mail_index_transaction_begin(view, 0);
+	mail_index_update_header(trans,
+		offsetof(struct mail_index_header, uid_validity),
+		&uid_validity, sizeof(uid_validity), TRUE);
+	mail_index_append(trans, 1, &seq);
+	mail_index_append(trans, 2, &seq);
+	test_assert(mail_index_transaction_commit(&trans) == 0);
+	mail_index_view_close(&view);
+	view = mail_index_view_open(index);
+
+	/* 1) Record payload (rec_size = 16) extends past block_size (10) while
+	   additional bytes follow in the file. Without block boundary checks,
+	   v_offset advances past end_offset and mail_index_strmap_read_packed()
+	   underflows end_offset - v_offset into pointer wraparound / OOB read. */
+	buf = t_buffer_create(128);
+	i_zero(&hdr);
+	hdr.version = MAIL_INDEX_STRMAP_VERSION_V1;
+	hdr.uid_validity = uid_validity;
+	buffer_append(buf, &hdr, MAIL_INDEX_STRMAP_HEADER_V1_SIZE);
+
+	uint32_t block_size = mail_index_uint32_to_offset(10U << 2);
+	buffer_append(buf, &block_size, sizeof(block_size));
+	/* uid_diff = 0 (uid=1), n = 2 -> count = 2, rec_size = 16 > remaining 8 */
+	uint8_t packed[MAIL_INDEX_PACK_MAX_SIZE * 2];
+	uint8_t *p = packed;
+	mail_index_pack_num(&p, 0);
+	mail_index_pack_num(&p, 2);
+	buffer_append(buf, packed, p - packed);
+	uint32_t hashes[2] = { 1, 2 };
+	uint32_t str_idxs[2] = { 1, 2 };
+	buffer_append(buf, hashes, sizeof(hashes));
+	buffer_append(buf, str_idxs, sizeof(str_idxs));
+	/* Trailing bytes so i_stream_read_bytes() succeeds past end_offset */
+	uint8_t trailer[16];
+	memset(trailer, 0xff, sizeof(trailer));
+	buffer_append(buf, trailer, sizeof(trailer));
+
+	test_mail_index_write_file("test.dovecot.index.thread",
+				   buf->data, buf->used);
+
+	strmap = mail_index_strmap_init(index, ".thread", FALSE);
+	sview = mail_index_strmap_view_open(strmap, view,
+					    test_strmap_key_cmp,
+					    test_strmap_rec_cmp,
+					    test_strmap_remap, NULL,
+					    &recs, &hash);
+	test_expect_error_string("Corrupted strmap index file");
+	ssync = mail_index_strmap_view_sync_init(sview, &last_uid);
+	test_expect_no_more_errors();
+	test_assert(last_uid == 0);
+	mail_index_strmap_view_sync_rollback(&ssync);
+	mail_index_strmap_view_close(&sview);
+	mail_index_strmap_deinit(&strmap);
+
+	/* 2) uid_diff that wraps ctx->rec.uid around UINT32_MAX must be
+	   rejected as corruption. */
+	buffer_set_used_size(buf, 0);
+	buffer_append(buf, &hdr, MAIL_INDEX_STRMAP_HEADER_V1_SIZE);
+
+	buffer_t *body = t_buffer_create(64);
+	p = packed;
+	mail_index_pack_num(&p, UINT32_MAX); /* 1 + UINT32_MAX wraps to 0 */
+	mail_index_pack_num(&p, 0);          /* count = 1 */
+	buffer_append(body, packed, p - packed);
+	uint32_t h1 = 1, s1 = 1;
+	buffer_append(body, &h1, sizeof(h1));
+	buffer_append(body, &s1, sizeof(s1));
+
+	block_size = mail_index_uint32_to_offset((uint32_t)body->used << 2);
+	buffer_append(buf, &block_size, sizeof(block_size));
+	buffer_append(buf, body->data, body->used);
+
+	test_mail_index_write_file("test.dovecot.index.thread",
+				   buf->data, buf->used);
+
+	strmap = mail_index_strmap_init(index, ".thread", FALSE);
+	sview = mail_index_strmap_view_open(strmap, view,
+					    test_strmap_key_cmp,
+					    test_strmap_rec_cmp,
+					    test_strmap_remap, NULL,
+					    &recs, &hash);
+	test_expect_error_string("Corrupted strmap index file");
+	ssync = mail_index_strmap_view_sync_init(sview, &last_uid);
+	test_expect_no_more_errors();
+	test_assert(last_uid == 0);
+	mail_index_strmap_view_sync_rollback(&ssync);
+	mail_index_strmap_view_close(&sview);
+	mail_index_strmap_deinit(&strmap);
+
+	/* 3) Valid multi-UID strmap writes and reloads cleanly. */
+	strmap = mail_index_strmap_init(index, ".thread", TRUE);
+	sview = mail_index_strmap_view_open(strmap, view,
+					    test_strmap_key_cmp,
+					    test_strmap_rec_cmp,
+					    test_strmap_remap, NULL,
+					    &recs, &hash);
+	ssync = mail_index_strmap_view_sync_init(sview, &last_uid);
+	test_assert(last_uid == 0);
+	mail_index_strmap_view_sync_add(ssync, 1, 0, "msgid-1");
+	mail_index_strmap_view_sync_add(ssync, 2, 0, "msgid-2");
+	mail_index_strmap_view_sync_commit(&ssync);
+	mail_index_strmap_view_close(&sview);
+	mail_index_strmap_deinit(&strmap);
+
+	strmap = mail_index_strmap_init(index, ".thread", TRUE);
+	sview = mail_index_strmap_view_open(strmap, view,
+					    test_strmap_key_cmp,
+					    test_strmap_rec_cmp,
+					    test_strmap_remap, NULL,
+					    &recs, &hash);
+	ssync = mail_index_strmap_view_sync_init(sview, &last_uid);
+	test_assert(last_uid == 2);
+	test_assert(array_count(recs) == 2);
+	mail_index_strmap_view_sync_commit(&ssync);
+	mail_index_strmap_view_close(&sview);
+	mail_index_strmap_deinit(&strmap);
+
+	mail_index_view_close(&view);
+	test_mail_index_deinit(&index);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -2044,6 +2209,7 @@ int main(void)
 		test_mail_index_keywords_hdr_too_small,
 		test_mail_index_keywords_no_nul_end,
 		test_mail_index_alloc_cache_in_memory,
+		test_mail_index_strmap_corruption,
 		NULL
 	};
 	test_dir_init("mail-index");
