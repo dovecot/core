@@ -1101,6 +1101,71 @@ static void test_v2_prefilled_parent_and_incremental_feed(void)
 	test_end();
 }
 
+static void test_v2_header_invalid_der(void)
+{
+	const char *error;
+
+	test_begin("test_v2_header_invalid_der");
+
+	static const struct {
+		const unsigned char bytes[8];
+		size_t len;
+		int expected_errno;
+	} der_cases[] = {
+		/* Wrong tag (NULL instead of OID) */
+		{ { 0x05, 0x00 }, 2, EIO },
+		/* Indefinite length (forbidden in DER) */
+		{ { 0x06, 0x80, 0x00 }, 3, EIO },
+		/* Excessive length-of-length (> 4 octets) */
+		{ { 0x06, 0x85, 0x01, 0x00, 0x00, 0x00, 0x01 }, 7, EIO },
+		/* Non-minimal DER length with leading zero */
+		{ { 0x06, 0x81, 0x00, 0x01 }, 4, EIO },
+		/* Non-minimal DER length (< 128 in long form) */
+		{ { 0x06, 0x81, 0x03, 0x2a, 0x03, 0x04 }, 6, EIO },
+		/* Truncated long-form length octets */
+		{ { 0x06, 0x82, 0x01 }, 3, EPIPE },
+	};
+
+	for (size_t i = 0; i < N_ELEMENTS(der_cases); i++) {
+		buffer_t *hdr = t_buffer_create(64);
+		uint32_t total = (uint32_t)(sizeof(IOSTREAM_CRYPT_MAGIC) + 1 +
+					    4 + 4 + der_cases[i].len);
+		buffer_append(hdr, IOSTREAM_CRYPT_MAGIC,
+			      sizeof(IOSTREAM_CRYPT_MAGIC));
+		buffer_append_c(hdr, '\x02');
+		test_append_be32(hdr, IO_STREAM_ENC_INTEGRITY_NONE);
+		test_append_be32(hdr, total);
+		buffer_append(hdr, der_cases[i].bytes, der_cases[i].len);
+
+		test_assert_idx(test_decrypt_stream_buf(
+			hdr->data, hdr->used, NULL, NULL, &error) ==
+			der_cases[i].expected_errno, i);
+		if (der_cases[i].expected_errno == EIO)
+			test_assert_idx(strstr(error, "invalid cipher OID") != NULL, i);
+	}
+
+	/* Also verify invalid MAC OID after a valid cipher OID formats cleanly
+	   without passing NULL to %s. */
+	static const unsigned char aes_gcm_oid[] = {
+		0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2e
+	};
+	static const unsigned char bad_mac_oid[] = { 0x06, 0x80, 0x00 };
+	buffer_t *hdr = t_buffer_create(64);
+	uint32_t total = (uint32_t)(sizeof(IOSTREAM_CRYPT_MAGIC) + 1 + 4 + 4 +
+				    sizeof(aes_gcm_oid) + sizeof(bad_mac_oid));
+	buffer_append(hdr, IOSTREAM_CRYPT_MAGIC, sizeof(IOSTREAM_CRYPT_MAGIC));
+	buffer_append_c(hdr, '\x02');
+	test_append_be32(hdr, IO_STREAM_ENC_INTEGRITY_NONE);
+	test_append_be32(hdr, total);
+	buffer_append(hdr, aes_gcm_oid, sizeof(aes_gcm_oid));
+	buffer_append(hdr, bad_mac_oid, sizeof(bad_mac_oid));
+	test_assert(test_decrypt_stream_buf(hdr->data, hdr->used, NULL, NULL,
+					    &error) == EIO);
+	test_assert(strstr(error, "invalid MAC OID") != NULL);
+
+	test_end();
+}
+
 /* test which module dir to use */
 static const char *get_module_dir(void)
 {
@@ -1155,6 +1220,7 @@ int main(void)
 		test_v2_header_bounds_and_short_integrity_none,
 		test_v2_truncated_after_header_mac_required,
 		test_v2_prefilled_parent_and_incremental_feed,
+		test_v2_header_invalid_der,
 		NULL
 	};
 

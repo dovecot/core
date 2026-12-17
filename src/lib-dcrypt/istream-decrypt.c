@@ -307,21 +307,47 @@ i_stream_decrypt_der(const unsigned char **_data, const unsigned char *end,
 		     const char **str_r, const char **error_r)
 {
 	const unsigned char *data = *_data;
-	unsigned int len;
+	size_t avail = (size_t)(end - data);
+	size_t hdr_len, content_len, len;
 
-	if (end-data < 2)
+	*str_r = NULL;
+	if (avail < 2)
 		return 0;
-	/* get us DER encoded length */
-	if ((data[1] & 0x80) != 0) {
-		/* two byte length */
-		if (end-data < 3)
-			return 0;
-		len = ((data[1] & 0x7f) << 8) + data[2] + 3;
-	} else {
-		len = data[1] + 2;
+	if (data[0] != 0x06) {
+		*error_r = "Invalid DER OID tag";
+		return -1;
 	}
-	if ((size_t)(end-data) < len)
+	/* Decode ASN.1 DER length (ITU-T X.690 section 8.1.3). */
+	if ((data[1] & 0x80) != 0) {
+		unsigned int len_octets = data[1] & 0x7f;
+
+		if (len_octets == 0 || len_octets > 4) {
+			*error_r = "Invalid DER length";
+			return -1;
+		}
+		hdr_len = 2 + len_octets;
+		if (avail < hdr_len)
+			return 0;
+		/* DER mandates minimal length encoding: no leading zero octet
+		   and long form only for lengths >= 128. */
+		if (data[2] == 0) {
+			*error_r = "Non-minimal DER length";
+			return -1;
+		}
+		content_len = 0;
+		for (unsigned int i = 0; i < len_octets; i++)
+			content_len = (content_len << 8) | data[2 + i];
+		if (content_len < 0x80) {
+			*error_r = "Non-minimal DER length";
+			return -1;
+		}
+	} else {
+		hdr_len = 2;
+		content_len = data[1];
+	}
+	if (content_len > avail - hdr_len)
 		return 0;
+	len = hdr_len + content_len;
 	*str_r = dcrypt_oid2name(data, len, error_r);
 	if (*str_r == NULL)
 		return -1;
@@ -592,31 +618,40 @@ i_stream_decrypt_header_contents(struct decrypt_istream *stream,
 	bool failed = FALSE;
 
 	/* read cipher OID */
-	const char *calg;
-	const char *error;
+	const char *calg = NULL;
+	const char *error = "Unknown error";
 	int ret;
 
 	if ((ret = i_stream_decrypt_der(&data, end, &calg, &error)) == 0)
 		return 0;
-	else if (ret < 0 || calg == NULL ||
-		 !dcrypt_ctx_sym_create(calg, DCRYPT_MODE_DECRYPT,
-					&stream->ctx_sym, &error)) {
+	else if (ret < 0 || calg == NULL) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Decryption error: invalid cipher OID: %s",
+				    error);
+		return -1;
+	} else if (!dcrypt_ctx_sym_create(calg, DCRYPT_MODE_DECRYPT,
+					  &stream->ctx_sym, &error)) {
 		io_stream_set_error(&stream->istream.iostream,
 				    "Decryption error: "
-				    "unsupported/invalid cipher '%s': %s", calg, error);
+				    "unsupported/invalid cipher '%s': %s",
+				    calg, error);
 		return -1;
 	}
 
 	/* read MAC oid (MAC is used for PBKDF2 and key data digest, too) */
-	const char *malg;
+	const char *malg = NULL;
 	if ((ret = i_stream_decrypt_der(&data, end, &malg, &error)) == 0)
 		return 0;
-	else if (ret < 0 || malg == NULL ||
-		 !dcrypt_ctx_hmac_create(malg, &stream->ctx_mac, &error)) {
-		 io_stream_set_error(&stream->istream.iostream,
-				     "Decryption error: "
-				     "unsupported/invalid MAC algorithm '%s': %s",
-				     malg, error);
+	else if (ret < 0 || malg == NULL) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Decryption error: invalid MAC OID: %s",
+				    error);
+		return -1;
+	} else if (!dcrypt_ctx_hmac_create(malg, &stream->ctx_mac, &error)) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Decryption error: "
+				    "unsupported/invalid MAC algorithm '%s': %s",
+				    malg, error);
 		return -1;
 	}
 
