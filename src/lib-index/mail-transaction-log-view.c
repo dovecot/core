@@ -579,7 +579,11 @@ log_view_is_uid_range_valid(struct mail_transaction_log_file *file,
 
 	for (i = 0; i < count; i++, prev = rec) {
 		rec = array_idx(uids, i);
-		if (rec->seq1 > rec->seq2 || rec->seq1 == 0) {
+		/* Valid UIDs are 1..UINT32_MAX-1; UINT32_MAX collides with
+		   mail_index_transaction.first_new_seq and wraps uint32_t
+		   UID iteration loops. */
+		if (rec->seq1 > rec->seq2 || rec->seq1 == 0 ||
+		    rec->seq2 == UINT32_MAX) {
 			mail_transaction_log_file_set_corrupted(file,
 				"Invalid UID range (%u .. %u, type=0x%x)",
 				rec->seq1, rec->seq2, rec_type);
@@ -675,9 +679,10 @@ log_view_is_record_valid(struct mail_transaction_log_file *file,
 		}
 		count = rec_size / sizeof(*recs);
 		for (i = 0; i < count; i++) {
-			if (recs[i].uid == 0) {
+			if (recs[i].uid == 0 || recs[i].uid == UINT32_MAX) {
 				mail_transaction_log_file_set_corrupted(file,
-					"Expunge guid record with uid=0");
+					"Expunge guid record with invalid uid=%u",
+					recs[i].uid);
 				return FALSE;
 			}
 		}

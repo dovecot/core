@@ -481,12 +481,109 @@ static void test_mail_transaction_log_view_keyword_update(void)
 	test_end();
 }
 
+static void add_uid_max_expunge(struct mail_transaction_log_file *file)
+{
+	struct mail_transaction_expunge rec = {
+		.uid1 = UINT32_MAX,
+		.uid2 = UINT32_MAX,
+	};
+	(void)add_record(file, MAIL_TRANSACTION_EXPUNGE |
+			 MAIL_TRANSACTION_EXPUNGE_PROT, &rec, sizeof(rec));
+}
+
+static void add_uid_max_expunge_guid(struct mail_transaction_log_file *file)
+{
+	struct mail_transaction_expunge_guid rec;
+	i_zero(&rec);
+	rec.uid = UINT32_MAX;
+	(void)add_record(file, MAIL_TRANSACTION_EXPUNGE_GUID |
+			 MAIL_TRANSACTION_EXPUNGE_PROT, &rec, sizeof(rec));
+}
+
+static void add_uid_max_flag_update(struct mail_transaction_log_file *file)
+{
+	struct mail_transaction_flag_update rec;
+	i_zero(&rec);
+	rec.uid1 = 1;
+	rec.uid2 = UINT32_MAX;
+	rec.add_flags = MAIL_SEEN;
+	(void)add_record(file, MAIL_TRANSACTION_FLAG_UPDATE, &rec, sizeof(rec));
+}
+
+static void add_uid_max_keyword_update(struct mail_transaction_log_file *file)
+{
+	struct {
+		struct mail_transaction_keyword_update u;
+		char name[4];
+		uint32_t uids[2];
+	} rec;
+	i_zero(&rec);
+	rec.u.modify_type = MODIFY_ADD;
+	rec.u.name_size = 3;
+	memcpy(rec.name, "foo", 3);
+	rec.uids[0] = UINT32_MAX;
+	rec.uids[1] = UINT32_MAX;
+	(void)add_record(file, MAIL_TRANSACTION_KEYWORD_UPDATE,
+			 &rec, sizeof(rec));
+}
+
+static void add_uid_max_keyword_reset(struct mail_transaction_log_file *file)
+{
+	struct mail_transaction_keyword_reset rec = {
+		.uid1 = UINT32_MAX,
+		.uid2 = UINT32_MAX,
+	};
+	(void)add_record(file, MAIL_TRANSACTION_KEYWORD_RESET,
+			 &rec, sizeof(rec));
+}
+
+static void test_mail_transaction_log_view_uid_max(void)
+{
+	static const struct {
+		void (*add_func)(struct mail_transaction_log_file *file);
+		const char *expected_error;
+	} tests[] = {
+		{ add_uid_max_expunge, "Invalid UID range" },
+		{ add_uid_max_expunge_guid, "Expunge guid record with invalid uid=" },
+		{ add_uid_max_flag_update, "Invalid UID range" },
+		{ add_uid_max_keyword_update, "Invalid UID range" },
+		{ add_uid_max_keyword_reset, "Invalid UID range" },
+	};
+
+	test_begin("UINT32_MAX UID record validation");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		const struct mail_transaction_header *hdr;
+		const void *data;
+		const char *reason;
+		bool reset;
+
+		log = i_new(struct mail_transaction_log, 1);
+		log->index = i_new(struct mail_index, 1);
+		log->index->log = log;
+		log->index->log_sync_locked = TRUE;
+		test_transaction_log_file_add(1);
+
+		tests[i].add_func(log->head);
+
+		view = mail_transaction_log_view_open(log);
+		i_assert(view != NULL);
+		test_assert_idx(mail_transaction_log_view_set(
+			view, 0, 0, UINT32_MAX, UOFF_T_MAX, &reset, &reason) == 1, i);
+		test_expect_error_string(tests[i].expected_error);
+		test_assert_idx(mail_transaction_log_view_next(view, &hdr, &data) == -1, i);
+		test_expect_no_more_errors();
+		test_log_view_free();
+	}
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
 		test_mail_transaction_log_view,
 		test_mail_transaction_log_view_attribute_update,
 		test_mail_transaction_log_view_keyword_update,
+		test_mail_transaction_log_view_uid_max,
 		NULL
 	};
 	return test_run(test_functions);
