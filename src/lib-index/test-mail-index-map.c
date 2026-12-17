@@ -85,11 +85,33 @@ static void test_mail_index_map_parse_keywords_empty_name_area(void)
 	test_end();
 }
 
+static void test_mail_index_seq_array_high_seqs(void)
+{
+	ARRAY_TYPE(seq_array) arr = ARRAY_INIT;
+	uint32_t v1 = 11, v2 = 22;
+	unsigned int idx;
+
+	test_begin("mail index seq array high seq values");
+
+	test_assert(!mail_index_seq_array_add(&arr, 1, &v1, sizeof(v1), NULL));
+	test_assert(!mail_index_seq_array_add(&arr, 0x80000001U, &v2,
+					      sizeof(v2), NULL));
+	test_assert(mail_index_seq_array_lookup(&arr, 1, &idx) && idx == 0);
+	test_assert(mail_index_seq_array_lookup(&arr, 0x80000001U, &idx) &&
+		    idx == 1);
+	test_assert(!mail_index_seq_array_lookup(&arr, 0x80000000U, &idx) &&
+		    idx == 1);
+
+	array_free(&arr);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
 		test_mail_index_map_lookup_seq_range,
 		test_mail_index_map_parse_keywords_empty_name_area,
+		test_mail_index_seq_array_high_seqs,
 		NULL
 	};
 	return test_run(test_functions);

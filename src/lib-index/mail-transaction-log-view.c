@@ -745,13 +745,13 @@ log_view_is_record_valid(struct mail_transaction_log_file *file,
 		unsigned int i;
 
 		for (i = 0; i < rec_size; ) {
-			if (i + sizeof(*rec) > rec_size) {
+			if (rec_size - i < sizeof(*rec)) {
 				/* should be just extra padding */
 				break;
 			}
 
 			rec = CONST_PTR_OFFSET(data, i);
-			if (i + sizeof(*rec) + rec->name_size > rec_size) {
+			if (rec_size - i - sizeof(*rec) < rec->name_size) {
 				mail_transaction_log_file_set_corrupted(file,
 					"ext intro: name_size too large");
 				return FALSE;

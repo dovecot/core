@@ -671,14 +671,14 @@ mail_index_sync_record_real(struct mail_index_sync_map_ctx *ctx,
 			prev_offset + hdr->size + sizeof(*hdr);
 
 		for (i = 0; i < hdr->size; ) {
-			if (i + sizeof(*rec) > hdr->size) {
+			if (hdr->size - i < sizeof(*rec)) {
 				/* should be just extra padding */
 				break;
 			}
 
 			rec = CONST_PTR_OFFSET(data, i);
 			/* name_size checked by _log_view_next() */
-			i_assert(i + sizeof(*rec) + rec->name_size <= hdr->size);
+			i_assert(hdr->size - i - sizeof(*rec) >= rec->name_size);
 
 			ret = mail_index_sync_ext_intro(ctx, rec);
 			if (ret <= 0)
@@ -712,8 +712,8 @@ mail_index_sync_record_real(struct mail_index_sync_map_ctx *ctx,
 		for (i = 0; i < hdr->size; ) {
 			rec = CONST_PTR_OFFSET(data, i);
 
-			if (i + sizeof(*rec) > hdr->size ||
-			    i + sizeof(*rec) + rec->size > hdr->size) {
+			if (hdr->size - i < sizeof(*rec) ||
+			    hdr->size - i - sizeof(*rec) < rec->size) {
 				mail_index_sync_set_corrupted(ctx,
 					"ext hdr update: invalid record size");
 				ret = -1;
@@ -738,8 +738,8 @@ mail_index_sync_record_real(struct mail_index_sync_map_ctx *ctx,
 		for (i = 0; i < hdr->size; ) {
 			rec = CONST_PTR_OFFSET(data, i);
 
-			if (i + sizeof(*rec) > hdr->size ||
-			    i + sizeof(*rec) + rec->size > hdr->size) {
+			if (hdr->size - i < sizeof(*rec) ||
+			    hdr->size - i - sizeof(*rec) < rec->size) {
 				mail_index_sync_set_corrupted(ctx,
 					"ext hdr update: invalid record size");
 				ret = -1;
@@ -780,7 +780,7 @@ mail_index_sync_record_real(struct mail_index_sync_map_ctx *ctx,
 		for (i = 0; i < hdr->size; i += record_size) {
 			rec = CONST_PTR_OFFSET(data, i);
 
-			if (i + record_size > hdr->size) {
+			if (hdr->size - i < record_size) {
 				mail_index_sync_set_corrupted(ctx,
 					"ext rec update: invalid record size");
 				ret = -1;
