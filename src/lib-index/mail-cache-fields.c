@@ -250,6 +250,7 @@ mail_cache_header_fields_get_offset(struct mail_cache *cache,
 	const struct mail_cache_header_fields *field_hdr;
 	struct mail_cache_header_fields tmp_field_hdr;
 	const void *data;
+	struct mail_cache_loop_track loop_track;
 	uint32_t offset = 0, next_offset, field_hdr_size;
 	unsigned int next_count = 0;
 	int ret;
@@ -262,23 +263,33 @@ mail_cache_header_fields_get_offset(struct mail_cache *cache,
 	}
 
 	/* find the latest header */
+	i_zero(&loop_track);
 	offset = 0;
 	next_offset = cache->last_field_header_offset != 0 ?
 		cache->last_field_header_offset :
 		mail_index_offset_to_uint32(cache->hdr->field_header_offset);
 	while (next_offset != 0) {
+		if (next_offset < sizeof(struct mail_cache_header)) {
+			mail_cache_set_corrupted(cache,
+				"next_offset in field header points inside cache header");
+			return -1;
+		}
 		if (next_offset == offset) {
 			mail_cache_set_corrupted(cache,
 				"next_offset in field header loops");
 			return -1;
 		}
 		/* In Dovecot v2.2+ we don't try to use any holes,
-		   so next_offset must always be larger than current offset.
-		   also makes it easier to guarantee there aren't any loops
-		   (which we don't bother doing for old files) */
+		   so next_offset must always be larger than current offset. */
 		if (next_offset < offset && cache->hdr->minor_version != 0) {
 			mail_cache_set_corrupted(cache,
 				"next_offset in field header decreases");
+			return -1;
+		}
+		if (mail_cache_track_loops(&loop_track, next_offset,
+					   sizeof(*field_hdr))) {
+			mail_cache_set_corrupted(cache,
+				"next_offset in field header loops");
 			return -1;
 		}
 		offset = next_offset;
@@ -342,12 +353,18 @@ mail_cache_header_fields_get_offset(struct mail_cache *cache,
 		ret = mail_cache_map(cache, offset, field_hdr_size, &data);
 		if (ret < 0)
 			return -1;
-		if (ret == 0) {
+		if (ret == 0 || data == NULL) {
 			mail_cache_set_corrupted(cache,
 				"header field size outside file");
 			return -1;
 		}
-		*field_hdr_r = data;
+		field_hdr = data;
+		if (field_hdr->size > field_hdr_size) {
+			mail_cache_set_corrupted(cache,
+				"header field size changed unexpectedly");
+			return -1;
+		}
+		*field_hdr_r = field_hdr;
 	}
 	*offset_r = offset;
 	return 0;
@@ -362,6 +379,7 @@ int mail_cache_header_fields_read(struct mail_cache *cache)
 	const char *p, *names, *end;
 	char *orig_key;
 	void *orig_value;
+	unsigned int *file_field_map;
 	unsigned int fidx, new_fields_count;
 	struct mail_cache_purge_drop_ctx drop_ctx;
 	uint32_t offset, i;
@@ -387,14 +405,8 @@ int mail_cache_header_fields_read(struct mail_cache *cache)
 	cache->headers_capped = FALSE;
 
 	new_fields_count = field_hdr->fields_count;
-	if (new_fields_count != 0) {
-		cache->file_field_map =
-			i_realloc_type(cache->file_field_map, unsigned int,
-				       cache->file_fields_count, new_fields_count);
-	} else {
-		i_free_and_null(cache->file_field_map);
-	}
-	cache->file_fields_count = new_fields_count;
+	file_field_map = new_fields_count == 0 ? NULL :
+		i_new(unsigned int, new_fields_count);
 
 	last_used = CONST_PTR_OFFSET(field_hdr, MAIL_CACHE_FIELD_LAST_USED());
 	sizes = CONST_PTR_OFFSET(field_hdr,
@@ -419,7 +431,7 @@ int mail_cache_header_fields_read(struct mail_cache *cache)
 		if (p == end || *names == '\0') {
 			mail_cache_set_corrupted(cache,
 				"field header names corrupted");
-			return -1;
+			goto corrupted;
 		}
 
 		/* MAIL_CACHE_FIELD_COUNT is a sentinel, not a valid type.
@@ -427,12 +439,12 @@ int mail_cache_header_fields_read(struct mail_cache *cache)
 		   reaching i_unreached(). */
 		if (types[i] >= MAIL_CACHE_FIELD_COUNT) {
 			mail_cache_set_corrupted(cache, "field type corrupted");
-			return -1;
+			goto corrupted;
 		}
 		if (!field_decision_is_valid(decisions[i])) {
 			mail_cache_set_corrupted(cache,
 				"field decision type corrupted");
-			return -1;
+			goto corrupted;
 		}
 
 		/* ignore any forced-flags in the file */
@@ -459,7 +471,7 @@ int mail_cache_header_fields_read(struct mail_cache *cache)
 			}
 			if (field_type_verify(cache, fidx,
 					      types[i], sizes[i]) < 0)
-				return -1;
+				goto corrupted;
 		} else {
 			/* field is currently unknown, so just use whatever
 			   exists in the file. */
@@ -474,12 +486,12 @@ int mail_cache_header_fields_read(struct mail_cache *cache)
 		if (cache->field_file_map[fidx] != UINT32_MAX) {
 			mail_cache_set_corrupted(cache,
 				"Duplicated field in header: %s", names);
-			return -1;
+			goto corrupted;
 		}
 		cache->fields[fidx].used = TRUE;
 
 		cache->field_file_map[fidx] = i;
-		cache->file_field_map[i] = fidx;
+		file_field_map[i] = fidx;
 
 		/* Update last_used if it's newer than ours. Note that the
 		   last_used may have been overwritten while we were reading
@@ -514,7 +526,18 @@ int mail_cache_header_fields_read(struct mail_cache *cache)
 
                 names = p + 1;
 	}
+	i_free(cache->file_field_map);
+	cache->file_field_map = file_field_map;
+	cache->file_fields_count = new_fields_count;
 	return 0;
+
+corrupted:
+	i_free(file_field_map);
+	i_free(cache->file_field_map);
+	cache->file_fields_count = 0;
+	for (i = 0; i < cache->fields_count; i++)
+		cache->field_file_map[i] = UINT32_MAX;
+	return -1;
 }
 
 static void copy_to_buf(struct mail_cache *cache, buffer_t *dest, bool add_new,
@@ -607,8 +630,10 @@ static int mail_cache_header_fields_update_locked(struct mail_cache *cache)
 		ret = mail_cache_write(cache, buffer->data, buffer->used,
 				       dec_offset);
 		if (ret == 0) {
-			for (i = 0; i < cache->file_fields_count; i++)
-				cache->fields[i].decision_dirty = FALSE;
+			for (i = 0; i < cache->file_fields_count; i++) {
+				unsigned int fidx = cache->file_field_map[i];
+				cache->fields[fidx].decision_dirty = FALSE;
+			}
 		}
 	}
 
