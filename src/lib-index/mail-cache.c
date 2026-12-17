@@ -351,7 +351,7 @@ mail_cache_map_finish(struct mail_cache *cache, uoff_t offset, size_t size,
 	}
 	i_assert(cache->hdr->file_seq != 0);
 
-	if (offset + size > cache->mmap_length)
+	if (size > cache->mmap_length || offset > cache->mmap_length - size)
 		return 0;
 	return 1;
 }
@@ -368,7 +368,8 @@ mail_cache_map_with_read(struct mail_cache *cache, size_t offset, size_t size,
 		cache->read_buf =
 			buffer_create_dynamic(default_pool, size);
 	} else if (cache->read_offset <= offset &&
-		   cache->read_offset + cache->read_buf->used >= offset+size) {
+		   size <= cache->read_buf->used &&
+		   offset - cache->read_offset <= cache->read_buf->used - size) {
 		/* already mapped */
 		*data_r = CONST_PTR_OFFSET(cache->read_buf->data,
 					   offset - cache->read_offset);
@@ -425,7 +426,7 @@ mail_cache_map_full(struct mail_cache *cache, size_t offset, size_t size,
 	/* verify offset + size before trying to allocate a huge amount of
 	   memory due to them. note that we may be prefetching more than we
 	   actually need, so don't fail too early. */
-	if ((size > cache->mmap_length || offset + size > cache->mmap_length) &&
+	if ((size > cache->mmap_length || offset > cache->mmap_length - size) &&
 	    (offset > 0 || size > sizeof(struct mail_cache_header))) {
 		if (fstat(cache->fd, &st) < 0) {
 			e_error(cache->index->event,
@@ -445,7 +446,8 @@ mail_cache_map_full(struct mail_cache *cache, size_t offset, size_t size,
 	if (cache->map_with_read) {
 		ret = mail_cache_map_with_read(cache, offset, size, data_r,
 					       corrupted_r);
-		if (ret > 0 && offset + orig_size > cache->mmap_length) {
+		if (ret > 0 && (orig_size > cache->mmap_length ||
+				offset > cache->mmap_length - orig_size)) {
 			/* requested offset/size points outside file. size may
 			   have been truncated to the file size. */
 			return 0;
@@ -471,7 +473,7 @@ mail_cache_map_full(struct mail_cache *cache, size_t offset, size_t size,
 
 		data = file_cache_get_map(cache->file_cache,
 					  &cache->mmap_length);
-		*data_r = offset > cache->mmap_length ? NULL :
+		*data_r = (data == NULL || offset > cache->mmap_length) ? NULL :
 			CONST_PTR_OFFSET(data, offset);
 		/* use orig_size, since size may have been truncated to the
 		   file size */
@@ -522,7 +524,7 @@ mail_cache_map_full(struct mail_cache *cache, size_t offset, size_t size,
 		cache->mmap_length = 0;
 		return -1;
 	}
-	*data_r = offset > cache->mmap_length ? NULL :
+	*data_r = (cache->mmap_base == NULL || offset > cache->mmap_length) ? NULL :
 		CONST_PTR_OFFSET(cache->mmap_base, offset);
 	return mail_cache_map_finish(cache, offset, orig_size,
 				     cache->mmap_base, FALSE, corrupted_r);

@@ -2,9 +2,12 @@
 
 #include "lib.h"
 #include "str.h"
+#include "file-cache.h"
 #include "write-full.h"
 #include "test-common.h"
 #include "test-mail-cache.h"
+
+#include <unistd.h>
 
 struct test_header_data {
 	uint32_t line1, line2;
@@ -854,6 +857,267 @@ static void test_mail_cache_duplicate_fields(void)
 	test_end();
 }
 
+static void test_mail_cache_size_within_prefetch_corruption(void)
+{
+	static const enum mail_index_open_flags open_flags[] = {
+		0,
+		MAIL_INDEX_OPEN_FLAG_MMAP_DISABLE,
+		MAIL_INDEX_OPEN_FLAG_SAVEONLY,
+	};
+
+	test_begin("mail cache size corruption within prefetch");
+	for (unsigned int i = 0; i < N_ELEMENTS(open_flags); i++) {
+		struct test_mail_cache_ctx ctx;
+		struct mail_index *index;
+		struct mail_cache_view *cache_view;
+		struct mail_cache_lookup_iterate_ctx iter;
+		struct mail_cache_iterate_field field;
+		int ret;
+
+		/* Create index and write one mail with cached data */
+		test_mail_cache_init(test_mail_index_init(TRUE), &ctx);
+		test_mail_cache_add_mail(&ctx, ctx.cache_field.idx, "12345678");
+		test_mail_cache_deinit(&ctx);
+
+		/* Reopen with the target mapping mode (mmap / file_cache / pread) */
+		index = mail_index_alloc(NULL, test_mail_index_get_dir(),
+					 "test.dovecot.index");
+		test_assert_idx(mail_index_open_or_create(
+			index, MAIL_INDEX_OPEN_FLAG_CREATE | open_flags[i]) == 0, i);
+		test_mail_cache_init(index, &ctx);
+		cache_view = mail_cache_view_open(ctx.cache, ctx.view);
+
+		mail_cache_lookup_iter_init(cache_view, 1, &iter);
+		test_assert_idx(iter.offset > 0, i);
+
+		/* Corrupt rec->size to CACHE_PREFETCH (4096), which is <=
+		   CACHE_PREFETCH so the second mail_cache_map() is skipped,
+		   yet extends well past the end of the cache file and the
+		   underlying heap/mmap buffer. */
+		uoff_t size_offset = iter.offset +
+			offsetof(struct mail_cache_record, size);
+		uint32_t new_size = 4096;
+		test_assert_idx(pwrite_full(ctx.cache->fd, &new_size,
+					    sizeof(new_size), size_offset) == 0, i);
+
+		/* Force re-read from disk in all mapping modes */
+		if (ctx.cache->read_buf != NULL)
+			buffer_set_used_size(ctx.cache->read_buf, 0);
+		if (ctx.cache->file_cache != NULL) {
+			file_cache_invalidate(ctx.cache->file_cache,
+					      iter.offset, sizeof(new_size) +
+					      sizeof(struct mail_cache_record));
+		}
+
+		test_expect_error_string("record points outside file");
+		while ((ret = mail_cache_lookup_iter_next(&iter, &field)) > 0) ;
+		test_assert_idx(ret == -1, i);
+		test_expect_no_more_errors();
+
+		mail_cache_view_close(&cache_view);
+		test_mail_cache_deinit(&ctx);
+		test_mail_index_delete();
+	}
+	test_end();
+}
+
+static void test_mail_cache_unaligned_record_size(void)
+{
+	struct test_mail_cache_ctx ctx;
+	struct mail_cache_view *cache_view;
+	struct mail_cache_lookup_iterate_ctx iter;
+	struct mail_cache_iterate_field field;
+
+	test_begin("mail cache unaligned record size");
+
+	test_mail_cache_init(test_mail_index_init(TRUE), &ctx);
+	test_mail_cache_add_mail(&ctx, ctx.cache_field.idx, "12345678");
+	cache_view = mail_cache_view_open(ctx.cache, ctx.view);
+
+	mail_cache_lookup_iter_init(cache_view, 1, &iter);
+	test_assert(iter.offset > 0);
+
+	uoff_t size_offset = iter.offset +
+		offsetof(struct mail_cache_record, size);
+	uint32_t bad_size = sizeof(struct mail_cache_record) + 1;
+	test_assert(pwrite_full(ctx.cache->fd, &bad_size, sizeof(bad_size),
+				size_offset) == 0);
+
+	test_expect_error_string("invalid record size");
+	test_assert(mail_cache_lookup_iter_next(&iter, &field) == -1);
+	test_expect_no_more_errors();
+
+	mail_cache_view_close(&cache_view);
+	test_mail_cache_deinit(&ctx);
+	test_mail_index_delete();
+	test_end();
+}
+
+static void test_mail_cache_truncated_file_lookup(void)
+{
+	struct test_mail_cache_ctx ctx;
+	struct mail_cache_view *cache_view;
+	struct mail_cache_lookup_iterate_ctx iter;
+	struct mail_cache_iterate_field field;
+	string_t *str = t_str_new(16);
+
+	test_begin("mail cache truncated file lookup");
+
+	test_mail_cache_init(test_mail_index_init(TRUE), &ctx);
+	test_mail_cache_add_mail(&ctx, ctx.cache_field.idx, "12345678");
+	cache_view = mail_cache_view_open(ctx.cache, ctx.view);
+
+	/* Perform a normal lookup so the cache is mapped past iter.offset. */
+	test_assert(mail_cache_lookup_field(cache_view, str, 1,
+					    ctx.cache_field.idx) == 1);
+	mail_cache_lookup_iter_init(cache_view, 1, &iter);
+	test_assert(iter.offset > 0);
+	test_assert(ctx.cache->mmap_length >=
+		    iter.offset + sizeof(struct mail_cache_record));
+
+	/* Truncate the backing file right before the record offset so that
+	   mail_cache_map() returns 0 with *data_r = NULL while mmap_length
+	   still holds the older larger size. */
+	test_assert(ftruncate(ctx.cache->fd, iter.offset) == 0);
+
+	test_expect_error_string("record points outside file");
+	test_assert(mail_cache_lookup_iter_next(&iter, &field) == -1);
+	test_expect_no_more_errors();
+
+	mail_cache_view_close(&cache_view);
+	test_mail_cache_deinit(&ctx);
+	test_mail_index_delete();
+	test_end();
+}
+
+static void test_mail_cache_header_lookup_edge_cases(void)
+{
+	struct mail_cache_field header_fields[] = {
+		{
+			.name = "hdr.highline",
+			.type = MAIL_CACHE_FIELD_HEADER,
+			.decision = MAIL_CACHE_DECISION_YES,
+		},
+		{
+			.name = "hdr.lowline",
+			.type = MAIL_CACHE_FIELD_HEADER,
+			.decision = MAIL_CACHE_DECISION_YES,
+		},
+		{
+			.name = "hdr.emptydata",
+			.type = MAIL_CACHE_FIELD_HEADER,
+			.decision = MAIL_CACHE_DECISION_YES,
+		},
+	};
+	struct test_mail_cache_ctx ctx;
+	struct mail_index_transaction *trans;
+	struct mail_cache_view *cache_view;
+	struct mail_cache_transaction_ctx *cache_trans;
+	string_t *str = t_str_new(32);
+
+	test_begin("mail cache header lookup edge cases");
+
+	test_mail_cache_init(test_mail_index_init(TRUE), &ctx);
+	mail_cache_register_fields(ctx.cache, header_fields,
+				   N_ELEMENTS(header_fields),
+				   unsafe_data_stack_pool);
+	test_mail_cache_add_mail(&ctx, UINT_MAX, NULL);
+
+	cache_view = mail_cache_view_open(ctx.cache, ctx.view);
+	trans = mail_index_transaction_begin(ctx.view, 0);
+	cache_trans = mail_cache_get_transaction(cache_view, trans);
+
+	/* 1) High uint32_t line_num (0x80000000) vs 1: subtracting as signed
+	   int overflows and produces inverted sort order. */
+	struct {
+		uint32_t line;
+		uint32_t end_of_lines;
+		char text[4] ATTR_NONSTRING;
+	} hdr_high = {
+		.line = 0x80000000U,
+		.end_of_lines = 0,
+		.text = "HI:\n",
+	}, hdr_low = {
+		.line = 1,
+		.end_of_lines = 0,
+		.text = "LO:\n",
+	};
+	mail_cache_add(cache_trans, 1, header_fields[0].idx,
+		       &hdr_high, sizeof(hdr_high));
+	mail_cache_add(cache_trans, 1, header_fields[1].idx,
+		       &hdr_low, sizeof(hdr_low));
+
+	/* 2) Line number present, but 0 bytes of header data: hdr_data->data
+	   is NULL with data_size == 0. */
+	const uint32_t empty_data_hdr[] = { 2, 0 };
+	mail_cache_add(cache_trans, 1, header_fields[2].idx,
+		       empty_data_hdr, sizeof(empty_data_hdr));
+	test_assert(mail_index_transaction_commit(&trans) == 0);
+
+	const unsigned int lookup_fields[] = {
+		header_fields[0].idx,
+		header_fields[1].idx,
+		header_fields[2].idx,
+	};
+	test_assert(mail_cache_lookup_headers(cache_view, str, 1,
+					      lookup_fields,
+					      N_ELEMENTS(lookup_fields)) == 1);
+	test_assert_strcmp(str_c(str), "LO:\nHI:\n");
+
+	mail_cache_view_close(&cache_view);
+	test_mail_cache_deinit(&ctx);
+	test_mail_index_delete();
+	test_end();
+}
+
+static void test_mail_cache_large_record_mmap_disable(void)
+{
+	struct test_mail_cache_ctx ctx;
+	struct mail_index *index;
+	struct mail_cache_view *cache_view;
+	string_t *str = t_str_new(40000);
+	char *large_val;
+
+	test_begin("mail cache large record lookup with mmap_disable");
+
+	/* Write a >CACHE_PREFETCH record (mail 1) followed by a later record
+	   (mail 2) so reading mail 2 advances file_cache's read_highwater past
+	   mail 1 without populating mail 1's middle pages. */
+	large_val = t_malloc_no0(40000);
+	memset(large_val, 'A', 39999);
+	large_val[39999] = '\0';
+
+	test_mail_cache_init(test_mail_index_init(TRUE), &ctx);
+	test_mail_cache_add_mail(&ctx, ctx.cache_field.idx, large_val);
+	test_mail_cache_add_mail(&ctx, ctx.cache_field.idx, "TAIL");
+	test_mail_cache_deinit(&ctx);
+
+	index = mail_index_alloc(NULL, test_mail_index_get_dir(),
+				 "test.dovecot.index");
+	test_assert(mail_index_open_or_create(
+		index, MAIL_INDEX_OPEN_FLAG_CREATE |
+		MAIL_INDEX_OPEN_FLAG_MMAP_DISABLE) == 0);
+	test_mail_cache_init(index, &ctx);
+	cache_view = mail_cache_view_open(ctx.cache, ctx.view);
+
+	/* Read mail 2 first to advance cache->mmap_length / read_highwater */
+	test_assert(mail_cache_lookup_field(cache_view, str, 2,
+					    ctx.cache_field.idx) == 1);
+	test_assert_strcmp(str_c(str), "TAIL");
+
+	/* Now read mail 1: must map all pages past CACHE_PREFETCH, not NULs */
+	str_truncate(str, 0);
+	test_assert(mail_cache_lookup_field(cache_view, str, 1,
+					    ctx.cache_field.idx) == 1);
+	test_assert(str_len(str) == 39999);
+	test_assert(memcmp(str_data(str), large_val, 39999) == 0);
+
+	mail_cache_view_close(&cache_view);
+	test_mail_cache_deinit(&ctx);
+	test_mail_index_delete();
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -869,6 +1133,11 @@ int main(void)
 		test_mail_cache_header_corruption,
 		test_mail_cache_size_corruption,
 		test_mail_cache_duplicate_fields,
+		test_mail_cache_size_within_prefetch_corruption,
+		test_mail_cache_unaligned_record_size,
+		test_mail_cache_truncated_file_lookup,
+		test_mail_cache_header_lookup_edge_cases,
+		test_mail_cache_large_record_mmap_disable,
 		NULL
 	};
 	test_dir_init("mail-cache");

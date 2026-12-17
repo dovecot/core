@@ -14,6 +14,7 @@ int mail_cache_get_record(struct mail_cache *cache, uint32_t offset,
 {
 	const struct mail_cache_record *rec;
 	const void *data;
+	uint32_t rec_size;
 	int ret;
 
 	i_assert(offset != 0);
@@ -29,25 +30,37 @@ int mail_cache_get_record(struct mail_cache *cache, uint32_t offset,
 			   &data) < 0)
 		return -1;
 
-	if (offset + sizeof(*rec) > cache->mmap_length) {
+	if (data == NULL || offset > cache->mmap_length ||
+	    sizeof(*rec) > cache->mmap_length - offset) {
 		mail_cache_set_corrupted(cache, "record points outside file");
 		return -1;
 	}
 	rec = data;
+	rec_size = rec->size;
 
-	if (rec->size < sizeof(*rec)) {
+	if (rec_size < sizeof(*rec) || (rec_size % sizeof(uint32_t)) != 0) {
 		mail_cache_set_corrupted(cache, "invalid record size");
 		return -1;
 	}
-	if (rec->size > CACHE_PREFETCH) {
+	if (rec_size > CACHE_PREFETCH) {
 		/* larger than we guessed. map the rest of the record. */
-		if ((ret = mail_cache_map(cache, offset, rec->size, &data)) < 0)
+		if ((ret = mail_cache_map(cache, offset, rec_size, &data)) < 0)
 			return -1;
-		if (ret == 0) {
-			mail_cache_set_corrupted(cache, "record points outside file");
+		if (ret == 0 || data == NULL || offset > cache->mmap_length ||
+		    rec_size > cache->mmap_length - offset) {
+			mail_cache_set_corrupted(cache,
+						 "record points outside file");
 			return -1;
 		}
 		rec = data;
+		if (rec->size != rec_size) {
+			mail_cache_set_corrupted(cache,
+						 "record size changed unexpectedly");
+			return -1;
+		}
+	} else if (rec_size > cache->mmap_length - offset) {
+		mail_cache_set_corrupted(cache, "record points outside file");
+		return -1;
 	}
 
 	*rec_r = rec;
@@ -266,6 +279,11 @@ mail_cache_lookup_rec_get_field(struct mail_cache_lookup_iterate_ctx *ctx,
 		   caused rec pointer to break. need to get it again. */
 		if (mail_cache_get_record(cache, ctx->offset, &ctx->rec) < 0)
 			return -1;
+		if (ctx->rec->size != ctx->rec_size) {
+			mail_cache_set_corrupted(cache,
+				"record size changed unexpectedly");
+			return -1;
+		}
 		ctx->remap_counter = cache->remap_counter;
 	}
 
@@ -300,15 +318,19 @@ int mail_cache_lookup_iter_next(struct mail_cache_lookup_iterate_ctx *ctx,
 	ctx->pos += sizeof(uint32_t);
 
 	data_size = cache->fields[field_idx].field.field_size;
-	if (data_size == UINT_MAX &&
-	    ctx->pos + sizeof(uint32_t) <= ctx->rec->size) {
+	if (data_size == UINT_MAX) {
+		if (ctx->rec_size - ctx->pos < sizeof(uint32_t)) {
+			mail_cache_set_corrupted(cache,
+				"record continues outside its allocated size");
+			return -1;
+		}
 		/* variable size field. get its size from the file. */
 		data_size = *((const uint32_t *)
 			      CONST_PTR_OFFSET(ctx->rec, ctx->pos));
 		ctx->pos += sizeof(uint32_t);
 	}
 
-	if (ctx->rec->size - ctx->pos < data_size) {
+	if (ctx->rec_size - ctx->pos < data_size) {
 		mail_cache_set_corrupted(cache,
 			"record continues outside its allocated size");
 		return -1;
@@ -522,7 +544,11 @@ static int header_lines_save(struct header_lookup_context *ctx,
 static int header_lookup_line_cmp(const struct header_lookup_line *l1,
 				  const struct header_lookup_line *l2)
 {
-	return (int)l1->line_num - (int)l2->line_num;
+	if (l1->line_num < l2->line_num)
+		return -1;
+	if (l1->line_num > l2->line_num)
+		return 1;
+	return 0;
 }
 
 static int
@@ -596,6 +622,8 @@ mail_cache_lookup_headers_real(struct mail_cache_view *view, string_t *dest,
 
 	/* then start filling dest buffer from the headers */
 	for (i = 0; i < count; i++) {
+		if (lines[i].data->data_size == 0)
+			continue;
 		start = lines[i].data->data;
 		end = start + lines[i].data->data_size;
 
