@@ -604,14 +604,30 @@ static void log_one_line(const CassLogMessage *message,
 	   standard Dovecot functions that may use data stack. That's why
 	   we can't use i_log_type() in here, but have to re-implement the
 	   internal logging protocol. Otherwise preserve Cassandra's own
-	   logging format. */
-	fprintf(stderr, "\001%c%s %u.%03u %s(%s:%d:%s): %.*s\n",
-		log_type+1, my_pid,
-		(unsigned int)(message->time_ms / 1000),
-		(unsigned int)(message->time_ms % 1000),
-		log_level_str,
-		message->file, message->line, message->function,
-		(int)text_len, text);
+	   logging format.
+
+	   The line must reach the log process in a single write(). glibc
+	   writes an unbuffered stderr in 128 byte pieces, and the main
+	   thread's own log lines could then end up between them. A write of
+	   at most PIPE_BUF bytes is atomic, so write_full() never needs to
+	   continue a partial write. A line that doesn't fit is truncated. */
+	char buf[PIPE_BUF];
+	int ret = snprintf(buf, sizeof(buf),
+			   "\001%c%s %u.%03u %s(%s:%d:%s): %.*s",
+			   log_type+1, my_pid,
+			   (unsigned int)(message->time_ms / 1000),
+			   (unsigned int)(message->time_ms % 1000),
+			   log_level_str,
+			   message->file, message->line, message->function,
+			   (int)text_len, text);
+	if (ret < 0)
+		return;
+	/* @UNSAFE */
+	size_t len = (size_t)ret < sizeof(buf) ? (size_t)ret : sizeof(buf) - 1;
+	buf[len++] = '\n';
+
+	/* If this fails there is nowhere to log the failure to. */
+	(void)write_full(STDERR_FILENO, buf, len);
 }
 
 static void
