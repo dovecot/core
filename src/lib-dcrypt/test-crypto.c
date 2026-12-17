@@ -3258,6 +3258,78 @@ static void test_pbkdf2_hardening(void)
 	test_end();
 }
 
+static void test_sym_aad_and_error_rollback(void)
+{
+	struct dcrypt_context_symmetric *ctx;
+	struct dcrypt_keypair kp;
+	struct dcrypt_private_key *loaded = NULL;
+	const char *error = NULL;
+	buffer_t *res = t_buffer_create(64);
+	unsigned char key[16] = { 0 }, iv[16] = { 0 }, aad[16] = { 1 };
+
+	test_begin("test_sym_aad_and_error_rollback");
+
+	/* Setting AAD on a non-AEAD cipher must fail cleanly in sym_init(). */
+	test_assert(dcrypt_ctx_sym_create(SN_aes_128_cbc, DCRYPT_MODE_DECRYPT,
+					  &ctx, &error));
+	dcrypt_ctx_sym_set_key(ctx, key, sizeof(key));
+	dcrypt_ctx_sym_set_iv(ctx, iv, sizeof(iv));
+	dcrypt_ctx_sym_set_aad(ctx, aad, sizeof(aad));
+	error = NULL;
+	test_assert(!dcrypt_ctx_sym_init(ctx, &error));
+	test_assert(error != NULL && strstr(error, "AEAD") != NULL);
+	dcrypt_ctx_sym_destroy(&ctx);
+
+	/* Failed sym_final() must not leave uninitialized bytes in result. */
+	unsigned char bad_tag[16] = { 0x55 };
+	test_assert(dcrypt_ctx_sym_create(SN_aes_128_gcm, DCRYPT_MODE_DECRYPT,
+					  &ctx, &error));
+	dcrypt_ctx_sym_set_key(ctx, key, sizeof(key));
+	dcrypt_ctx_sym_set_iv(ctx, iv, 12);
+	dcrypt_ctx_sym_set_tag(ctx, bad_tag, sizeof(bad_tag));
+	test_assert(dcrypt_ctx_sym_init(ctx, &error));
+	buffer_append(res, "prefix", 6);
+	test_assert(!dcrypt_ctx_sym_final(ctx, res, &error));
+	test_assert(res->used == 6);
+	dcrypt_ctx_sym_destroy(&ctx);
+
+	/* Truncated v2 AEAD key payload (< 16-byte tag) must fail cleanly
+	   without calling set_tag() on an uninitialized stack buffer. */
+	test_assert(dcrypt_keypair_generate(&kp, DCRYPT_KEY_EC, 0,
+					    SN_X9_62_prime256v1, &error));
+	string_t *pw_key = t_str_new(256);
+	test_assert(dcrypt_key_store_private(kp.priv, DCRYPT_FORMAT_DOVECOT,
+					     "aes-256-gcm", pw_key,
+					     "secret", NULL, &error));
+	const char **fields = t_strsplit(str_c(pw_key), ":");
+	test_assert(str_array_length(fields) == 9);
+	fields[7] = "deadbeef";
+	const char *short_key = t_strarray_join(fields, ":");
+	error = NULL;
+	test_assert(!dcrypt_key_load_private(&loaded, short_key,
+					     "secret", NULL, &error));
+	test_assert(loaded == NULL && error != NULL);
+	dcrypt_keypair_unref(&kp);
+
+	/* Invalid DER OID and valid-but-unknown DER OID (1.2.3.4) must both
+	   return NULL and populate error_r. */
+	static const unsigned char invalid_oid[] = { 0x05, 0x00 };
+	error = NULL;
+	test_assert(dcrypt_oid2name(invalid_oid, sizeof(invalid_oid),
+				    &error) == NULL);
+	test_assert(error != NULL);
+
+	static const unsigned char unknown_oid[] = {
+		0x06, 0x03, 0x2a, 0x03, 0x04
+	};
+	error = NULL;
+	test_assert(dcrypt_oid2name(unknown_oid, sizeof(unknown_oid),
+				    &error) == NULL);
+	test_assert(error != NULL && strstr(error, "Unknown OID") != NULL);
+
+	test_end();
+}
+
 /* test which module dir to use */
 static const char *get_module_dir(void)
 {
@@ -3338,6 +3410,7 @@ int main(void)
 		test_kem_key_load,
 		test_kem_keypair,
 		test_pbkdf2_hardening,
+		test_sym_aad_and_error_rollback,
 		NULL
 	};
 

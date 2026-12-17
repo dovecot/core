@@ -1584,6 +1584,32 @@ static void test_sym_encrypt_decrypt_roundtrip(void)
 	test_end();
 }
 
+static void test_v2_non_aead_cipher_with_aead_flag(void)
+{
+	struct dcrypt_keypair kp;
+	const unsigned char payload[16] = "0123456789abcdef";
+	const char *error;
+
+	test_begin("test_v2_non_aead_cipher_with_aead_flag");
+	test_load_local_v2_kp(&kp);
+
+	/* Non-AEAD cipher combined with AEAD integrity flag must fail cleanly
+	   during symmetric init rather than passing NULL output to OpenSSL. */
+	buffer_t *enc = test_encrypt_bytes(kp.pub, LN_aes_256_cbc"-"LN_sha256,
+					   IO_STREAM_ENC_INTEGRITY_HMAC,
+					   payload, sizeof(payload));
+	unsigned char *w = buffer_get_modifiable_data(enc, NULL);
+	uint32_t aead_flag = cpu32_to_be(IO_STREAM_ENC_INTEGRITY_AEAD);
+	memcpy(w + sizeof(IOSTREAM_CRYPT_MAGIC) + 1, &aead_flag, sizeof(aead_flag));
+	test_assert(test_decrypt_stream_buf(enc->data, enc->used, kp.priv,
+					    NULL, &error) == EIO);
+	test_assert(strstr(error, "AEAD") != NULL);
+
+	buffer_free(&enc);
+	dcrypt_keypair_unref(&kp);
+	test_end();
+}
+
 /* test which module dir to use */
 static const char *get_module_dir(void)
 {
@@ -1645,6 +1671,7 @@ int main(void)
 		test_v2_header_multi_key,
 		test_v2_header_invalid_rounds,
 		test_sym_encrypt_decrypt_roundtrip,
+		test_v2_non_aead_cipher_with_aead_flag,
 		NULL
 	};
 
