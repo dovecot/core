@@ -245,16 +245,7 @@ static int virtual_mailboxes_open(struct virtual_mailbox *mbox,
 			i++;
 		}
 	}
-	if (i == count)
-		return 0;
-	else {
-		/* failed */
-		for (; i > 0; i--) {
-			mailbox_free(&bboxes[i-1]->box);
-			array_free(&bboxes[i-1]->uids);
-		}
-		return -1;
-	}
+	return i == count ? 0 : -1;
 }
 
 static struct mailbox *
