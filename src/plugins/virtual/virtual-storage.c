@@ -237,6 +237,8 @@ static int virtual_mailboxes_open(struct virtual_mailbox *mbox,
 		if (ret <= 0) {
 			if (ret < 0)
 				break;
+			if (bboxes[i]->search_args != NULL)
+				mail_search_args_unref(&bboxes[i]->search_args);
 			array_delete(&mbox->backend_boxes, i, 1);
 			bboxes = array_get(&mbox->backend_boxes, &count);
 		} else {
