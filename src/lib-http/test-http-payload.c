@@ -130,6 +130,8 @@ static void test_files_read_dir(const char *path)
 		if (str_ends_with(dp->d_name, ".tmp") ||
 		    str_ends_with(dp->d_name, ".log") ||
 		    str_ends_with(dp->d_name, ".trs") ||
+		    /* gcov data files, rewritten at process exit */
+		    str_ends_with(dp->d_name, ".gcda") ||
 		    /* meson log files */
 		    str_ends_with(dp->d_name, "log.txt") ||
 		    str_ends_with(dp->d_name, "log.json"))
