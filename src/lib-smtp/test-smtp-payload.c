@@ -109,6 +109,8 @@ static void test_files_read_dir(const char *path)
 		    str_ends_with(dp->d_name, ".log") ||
 		    str_ends_with(dp->d_name, ".trs") ||
 		    str_begins_with(dp->d_name, "test.out") ||
+		    /* gcov data files, rewritten at process exit */
+		    str_ends_with(dp->d_name, ".gcda") ||
 		    /* meson log files */
 		    str_ends_with(dp->d_name, "log.txt") ||
 		    str_ends_with(dp->d_name, "log.json"))
