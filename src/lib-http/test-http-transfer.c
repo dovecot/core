@@ -58,6 +58,22 @@ valid_transfer_chunked_input_tests[] = {
 			"...spread over three separate chunks..."
 			"...and also includes a trailer."
 	},
+	{	.in = "1E;a=\"quoted value\"\r\n"
+			"This is a simple test payload."
+			"\r\n"
+			"0\r\n"
+			"\r\n",
+		.out =
+			"This is a simple test payload."
+	},
+	{	.in = "1E;a=\"quoted \\\"value\\\"\";b=token\r\n"
+			"This is a simple test payload."
+			"\r\n"
+			"0\r\n"
+			"\r\n",
+		.out =
+			"This is a simple test payload."
+	},
 	{	.in = "26\n"
 			"This is an even longer test payload..."
 			"\n"
@@ -178,6 +194,12 @@ invalid_transfer_chunked_input_tests[] = {
 	"\r\n",
 	// non-ASCII byte instead of size digit
 	"\x80\r\n"
+	"\r\n"
+	"0\r\n"
+	"\r\n",
+	// control character in a chunk extension quoted-string value
+	"1E;a=\"bad\x01value\"\r\n"
+	"This is a simple test payload."
 	"\r\n"
 	"0\r\n"
 	"\r\n"
