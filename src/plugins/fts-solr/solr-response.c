@@ -230,9 +230,11 @@ static void solr_lookup_xml_end(void *context, const char *name ATTR_UNUSED)
 		parser->score = strtod(str_c(buf), NULL);
 		break;
 	case SOLR_XML_CONTENT_STATE_MAILBOX:
+		i_free(parser->mailbox);
 		parser->mailbox = i_strdup(str_c(buf));
 		break;
 	case SOLR_XML_CONTENT_STATE_NAMESPACE:
+		i_free(parser->ns);
 		parser->ns = i_strdup(str_c(buf));
 		break;
 	case SOLR_XML_CONTENT_STATE_UIDVALIDITY:
@@ -341,6 +343,8 @@ void solr_response_parser_deinit(struct solr_response_parser **_parser)
 		return;
 
 	event_unref(&parser->event);
+	i_free(parser->mailbox);
+	i_free(parser->ns);
 	str_free(&parser->buffer);
 	hash_table_destroy(&parser->mailboxes);
 	XML_ParserFree(parser->xml_parser);

@@ -67,6 +67,45 @@ struct solr_response_test_result test_results1[] = {
 	}
 };
 
+struct fts_score_map test_results2_box1_scores[] = {
+	{ .score = 0.5, .uid = 1 },
+	{ .score = 0, .uid = 0 },
+};
+
+struct fts_score_map test_results2_box2_scores[] = {
+	{ .score = 0.25, .uid = 3 },
+	{ .score = 0, .uid = 0 },
+};
+
+struct solr_response_test_result test_results2[] = {
+	{
+		.box_id = "box1",
+		.scores = test_results2_box1_scores,
+	},
+	{
+		.box_id = "box2",
+		.scores = test_results2_box2_scores,
+	},
+	{
+		.box_id = NULL
+	}
+};
+
+struct fts_score_map test_results3_scores[] = {
+	{ .score = 0.5, .uid = 1 },
+	{ .score = 0, .uid = 0 },
+};
+
+struct solr_response_test_result test_results3[] = {
+	{
+		.box_id = "box2",
+		.scores = test_results3_scores,
+	},
+	{
+		.box_id = NULL
+	}
+};
+
 static const struct solr_response_test tests[] = {
 	{
 		.input =
@@ -136,6 +175,39 @@ static const struct solr_response_test tests[] = {
 			"><long name=\"uid\">77</long></doc></result>\n"
 			"</response>\n",
 		.results = test_results1,
+	},
+	{
+		.input =
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+			"<response>\n"
+			"<result name=\"response\" numFound=\"2\" start=\"0\">"
+			"<doc><float name=\"score\">0.5</float>"
+			"<long name=\"uid\">1</long>"
+			"<str name=\"box\">box1</str>"
+			"<str name=\"ns\">ns1</str></doc>"
+			"<doc><float name=\"score\">0.25</float>"
+			"<long name=\"uid\">3</long>"
+			"<str name=\"box\">box2</str>"
+			"<str name=\"ns\">ns2</str></doc>"
+			"</result>\n"
+			"</response>\n",
+		.results = test_results2,
+	},
+	{
+		/* repeated box and ns fields: the last one is used */
+		.input =
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+			"<response>\n"
+			"<result name=\"response\" numFound=\"1\" start=\"0\">"
+			"<doc><float name=\"score\">0.5</float>"
+			"<long name=\"uid\">1</long>"
+			"<str name=\"box\">box1</str>"
+			"<str name=\"box\">box2</str>"
+			"<str name=\"ns\">ns1</str>"
+			"<str name=\"ns\">ns2</str></doc>"
+			"</result>\n"
+			"</response>\n",
+		.results = test_results3,
 	},
 };
 
