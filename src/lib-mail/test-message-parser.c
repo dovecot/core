@@ -2245,11 +2245,104 @@ static void test_message_parser_preparsed_stop_early(void)
 	test_end();
 }
 
+static void test_message_parser_preparsed_size_overflow(void)
+{
+	static const char leaf_msg[] = "From: a@b\nHello world body\n";
+	static const char mp_msg[] =
+		"Content-Type: multipart/mixed; boundary=\"b\"\r\n"
+		"\r\n"
+		"--b\r\n"
+		"Content-Type: text/plain\r\n"
+		"\r\n"
+		"body\r\n"
+		"--b--\r\n";
+	const struct message_parser_settings inc_set = {
+		.flags = MESSAGE_PARSER_FLAG_INCLUDE_MULTIPART_BLOCKS,
+	};
+	struct message_parser_ctx *parser;
+	struct istream *input;
+	struct message_part root, child, *parts2;
+	struct message_block block;
+	const char *error = NULL;
+	int ret;
+
+	test_begin("message parser preparsed size overflow");
+
+	/* Case 1: leaf body_size.physical_size wraps past UOFF_T_MAX */
+	i_zero(&root);
+	root.header_size.physical_size = 10;
+	root.header_size.virtual_size = 10;
+	root.body_size.physical_size = UOFF_T_MAX - 5;
+	root.body_size.virtual_size = UOFF_T_MAX - 5;
+	input = i_stream_create_from_data(leaf_msg, sizeof(leaf_msg) - 1);
+	parser = message_parser_init_from_parts(&root, input, &set_empty);
+	while ((ret = message_parser_parse_next_block(parser, &block)) > 0) {
+		test_assert(block.size <= sizeof(leaf_msg) - 1);
+	}
+	test_assert(ret < 0);
+	test_assert(message_parser_deinit_from_parts(&parser, &parts2, &error) < 0);
+	test_assert(error != NULL);
+	i_stream_unref(&input);
+
+	/* Case 2: multipart prologue end_offset < v_offset */
+	i_zero(&root);
+	i_zero(&child);
+	root.flags = MESSAGE_PART_FLAG_MULTIPART;
+	root.header_size.physical_size = 47;
+	root.header_size.virtual_size = 47;
+	root.body_size.physical_size = sizeof(mp_msg) - 1 - 47;
+	root.body_size.virtual_size = root.body_size.physical_size;
+	root.children = &child;
+	root.children_count = 1;
+	child.parent = &root;
+	child.physical_pos = 10; /* < parent header end (47) */
+	child.header_size.physical_size = 5;
+	child.header_size.virtual_size = 5;
+	input = i_stream_create_from_data(mp_msg, sizeof(mp_msg) - 1);
+	parser = message_parser_init_from_parts(&root, input, &inc_set);
+	while ((ret = message_parser_parse_next_block(parser, &block)) > 0) {
+		test_assert(block.size <= sizeof(mp_msg) - 1);
+	}
+	test_assert(ret < 0);
+	test_assert(message_parser_deinit_from_parts(&parser, &parts2, &error) < 0);
+	test_assert(error != NULL);
+	i_stream_unref(&input);
+
+	/* Case 3: multipart parent body_size.physical_size wraps in epilogue check */
+	i_zero(&root);
+	i_zero(&child);
+	root.flags = MESSAGE_PART_FLAG_MULTIPART;
+	root.header_size.physical_size = 47;
+	root.header_size.virtual_size = 47;
+	root.body_size.physical_size = UOFF_T_MAX - 10;
+	root.body_size.virtual_size = UOFF_T_MAX - 10;
+	root.children = &child;
+	root.children_count = 1;
+	child.parent = &root;
+	child.physical_pos = 52;
+	child.header_size.physical_size = 28;
+	child.header_size.virtual_size = 28;
+	child.body_size.physical_size = 6;
+	child.body_size.virtual_size = 6;
+	input = i_stream_create_from_data(mp_msg, sizeof(mp_msg) - 1);
+	parser = message_parser_init_from_parts(&root, input, &inc_set);
+	while ((ret = message_parser_parse_next_block(parser, &block)) > 0) {
+		test_assert(block.size <= sizeof(mp_msg) - 1);
+	}
+	test_assert(ret < 0);
+	test_assert(message_parser_deinit_from_parts(&parser, &parts2, &error) < 0);
+	test_assert(error != NULL);
+	i_stream_unref(&input);
+
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
 		test_message_parser_preparsed_buffer_sizes,
 		test_message_parser_preparsed_sibling_overlap,
+		test_message_parser_preparsed_size_overflow,
 		test_message_parser_small_blocks,
 		test_message_parser_stop_early,
 		test_message_parser_truncated_mime_headers,

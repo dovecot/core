@@ -442,6 +442,50 @@ static void test_istream_attachment_connector(void)
 	test_end();
 }
 
+static void test_istream_attachment_connector_overflow(void)
+{
+	static const char data[] = "0123456789abcdef";
+	struct istream *base, *att;
+	struct istream_attachment_connector *conn;
+	const char *error = NULL;
+
+	test_begin("istream attachment connector overflow");
+
+	base = i_stream_create_from_data(data, sizeof(data) - 1);
+	att = i_stream_create_from_data(data, 4);
+
+	/* start_offset + encoded_size wraps around UOFF_T_MAX below msg_size */
+	conn = istream_attachment_connector_begin(base, 1000);
+	test_assert(istream_attachment_connector_add(
+		conn, att, 100, UOFF_T_MAX - 50, 0, FALSE, &error) < 0);
+	test_assert(error != NULL);
+
+	/* start_offset > msg_size while start_offset + encoded_size wraps below */
+	error = NULL;
+	test_assert(istream_attachment_connector_add(
+		conn, att, 2000, UOFF_T_MAX - 1990, 0, FALSE, &error) < 0);
+	test_assert(error != NULL);
+
+	/* base64_blocks_per_line * 4 wraps 32-bit unsigned int */
+	error = NULL;
+	test_assert(istream_attachment_connector_add(
+		conn, att, 4, 4, (UINT_MAX / 4) + 1, FALSE, &error) < 0);
+	test_assert(error != NULL);
+	istream_attachment_connector_abort(&conn);
+
+	/* Unknown msg_size (UOFF_T_MAX) still rejects uoff_t wraparound */
+	conn = istream_attachment_connector_begin(base, UOFF_T_MAX);
+	error = NULL;
+	test_assert(istream_attachment_connector_add(
+		conn, att, 100, UOFF_T_MAX - 50, 0, FALSE, &error) < 0);
+	test_assert(error != NULL);
+	istream_attachment_connector_abort(&conn);
+
+	i_stream_unref(&att);
+	i_stream_unref(&base);
+	test_end();
+}
+
 static int test_input_file(const char *path)
 {
 	struct istream *file_input;
@@ -468,6 +512,7 @@ int main(int argc, char *argv[])
 		test_istream_attachment_extractor,
 		test_istream_attachment_extractor_error,
 		test_istream_attachment_connector,
+		test_istream_attachment_connector_overflow,
 		NULL
 	};
 	if (argc > 1)

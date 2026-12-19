@@ -55,6 +55,12 @@ static void part_serialize(struct message_part *part, buffer_t *dest,
 		   serialized, so it's treated as 0. */
 		part_pos = root ? 0 : part->physical_pos;
 		i_assert(part_pos >= *pos);
+		i_assert(part->header_size.physical_size <=
+			 UOFF_T_MAX - part_pos);
+		i_assert(part->body_size.physical_size <=
+			 UOFF_T_MAX - (part_pos + part->header_size.physical_size));
+		i_assert(part->header_size.virtual_size <=
+			 UOFF_T_MAX - part->body_size.virtual_size);
 
 		/* create serialized part */
 		buffer_append(dest, &part->flags, sizeof(part->flags));
@@ -206,6 +212,21 @@ message_part_deserialize_part(struct deserialize_context *ctx,
 			ctx->error = "body_size.virtual_size too small";
 			return FALSE;
 		}
+		if (part->header_size.physical_size >
+		    UOFF_T_MAX - part->physical_pos) {
+			ctx->error = "header_size.physical_size overflow";
+			return FALSE;
+		}
+		pos = part->physical_pos + part->header_size.physical_size;
+		if (part->body_size.physical_size > UOFF_T_MAX - pos) {
+			ctx->error = "body_size.physical_size overflow";
+			return FALSE;
+		}
+		if (part->header_size.virtual_size >
+		    UOFF_T_MAX - part->body_size.virtual_size) {
+			ctx->error = "virtual_size overflow";
+			return FALSE;
+		}
 
 		if ((part->flags & (MESSAGE_PART_FLAG_MULTIPART |
 				    MESSAGE_PART_FLAG_MESSAGE_RFC822)) != 0) {
@@ -233,9 +254,8 @@ message_part_deserialize_part(struct deserialize_context *ctx,
 		if (children_count > 0) {
 			/* our children must be after our physical_pos+header
 			   and the last child must be within our size. */
-			ctx->pos = part->physical_pos +
-				part->header_size.physical_size;
-			pos = ctx->pos + part->body_size.physical_size;
+			ctx->pos = pos;
+			pos += part->body_size.physical_size;
 
 			if (!message_part_deserialize_part(ctx, part,
 							   children_count,
@@ -253,9 +273,7 @@ message_part_deserialize_part(struct deserialize_context *ctx,
 			   can't be recorded overlapping it. Without this a
 			   cached tree with overlapping leaf siblings would be
 			   accepted and later crash the from-parts walk. */
-			ctx->pos = part->physical_pos +
-				part->header_size.physical_size +
-				part->body_size.physical_size;
+			ctx->pos = pos + part->body_size.physical_size;
 		}
 
 		if (first_part == NULL)
