@@ -744,12 +744,21 @@ i_stream_decrypt_read_header(struct decrypt_istream *stream,
 	uint32_t hdr_len;
 	if (!get_msb32(&data, end, &hdr_len))
 		return 0;
-	/* do not forget stream format */
-	if ((size_t)(end-data)+1 < hdr_len)
+	/* hdr_len also covers the magic, the version byte, the flags and the
+	   length field itself, all of which have been consumed already (see
+	   o_stream_encrypt_send_header_v2()) */
+	if (hdr_len < sizeof(IOSTREAM_CRYPT_MAGIC) + 9) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Decryption error: invalid header length");
+		return -1;
+	}
+	size_t hdr_contents_len = hdr_len - sizeof(IOSTREAM_CRYPT_MAGIC) - 9;
+	if ((size_t)(end-data) < hdr_contents_len)
 		return 0;
 
 	int ret;
-	if ((ret = i_stream_decrypt_header_contents(stream, data, hdr_len)) < 0)
+	if ((ret = i_stream_decrypt_header_contents(
+		stream, data, hdr_contents_len)) < 0)
 		return -1;
 	else if (ret == 0) {
 		io_stream_set_error(&stream->istream.iostream,
