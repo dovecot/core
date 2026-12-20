@@ -15,7 +15,9 @@
 
 static int test_process_parent_child(void *context ATTR_UNUSED)
 {
-	test_subprocess_notify_signal_wait(SIGHUP,
+	/* The SIGUSR1 handler is set up by now */
+	test_subprocess_notify_signal_send_parent(SIGHUP);
+	test_subprocess_notify_signal_wait(SIGUSR1,
 					   TEST_SIGNALS_DEFAULT_TIMEOUT_MS);
 	return 0;
 }
@@ -41,14 +43,17 @@ static void test_process_parent_pid_get(void)
 #endif
 
 	/* A child process */
+	test_subprocess_notify_signal_reset(SIGHUP);
 	pid_t child_pid = test_subprocess_fork(test_process_parent_child,
 					       NULL, FALSE);
+	test_subprocess_notify_signal_wait(SIGHUP,
+					   TEST_SIGNALS_DEFAULT_TIMEOUT_MS);
 	ppid = 0;
 	test_assert(process_parent_pid_get(child_pid, &ppid, &error) == 1);
 	test_assert(ppid == getpid());
 
 	/* The child has been reaped, so its PID doesn't exist anymore. */
-	test_subprocess_notify_signal_send(SIGHUP, child_pid);
+	test_subprocess_notify_signal_send(SIGUSR1, child_pid);
 	test_subprocess_wait_all(TEST_SIGNALS_DEFAULT_TIMEOUT_MS / 1000);
 	test_assert(process_parent_pid_get(child_pid, &ppid, &error) == 0);
 	test_end();
