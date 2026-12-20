@@ -208,7 +208,8 @@ void test_fatal_set_callback(test_fatal_callback_t *callback, void *context);
 #define FATAL_NAMED(x) { .name = #x , .func = x },
 
 /* If a child is forked within test context, but wants to operate outside it,
-   then this will avoid valgrind leak errors */
+   then this will avoid valgrind leak errors. It also clears the failure state
+   inherited from the parent. */
 void test_forked_end(void);
 /* If a fork() wants to exit(), then this will avoid valgrind leak errors */
 void test_exit(int status) ATTR_NORETURN;

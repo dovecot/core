@@ -78,6 +78,8 @@ test_subprocess_child(int (*func)(void *context), void *context,
 	lib_signals_deinit();
 
 	if (!continue_test) {
+		if (ret == 0 && test_has_failed())
+			ret = 1;
 		lib_deinit();
 		lib_exit(ret);
 	}

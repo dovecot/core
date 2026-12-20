@@ -5,9 +5,12 @@
 
 /* Fork a sub-process for this test. The func is the main function for the
    forked sub-process. The provided context is passed to the provided function.
-   When continue_test=FALSE, the test is ended immediately in the sub-process,
-   otherwise, the test continues and its result is used to set the exit code
-   when the process ends gracefully. */
+   When continue_test=FALSE, the sub-process exits with func's return value,
+   or 1 if func returned 0 and a test_assert() failed in the sub-process. The
+   func must not call test_begin()/test_end(): test_end() leaves the state
+   failed, so the sub-process would exit 1. When continue_test=TRUE, the test
+   continues and its result is used to set the exit code when the process ends
+   gracefully. */
 pid_t ATTR_NOWARN_UNUSED_RESULT
 test_subprocess_fork(int (*func)(void *), void *context,
 		     bool continue_test);

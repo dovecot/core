@@ -617,6 +617,7 @@ void test_forked_end(void)
 	i_free_and_null(expected_error_str);
 	i_free_and_null(expected_fatal_str);
 	i_free_and_null(test_prefix);
+	test_success = TRUE;
 	if (test_running)
 		t_pop_last_unsafe(); /* as we were within a T_BEGIN { tests[i].func(); } T_END */
 }
