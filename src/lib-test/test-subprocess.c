@@ -331,8 +331,26 @@ test_subprocess_alarm(const siginfo_t *si ATTR_UNUSED,
 	 */
 }
 
+static bool test_subprocess_pid_is_child(pid_t pid)
+{
+	struct test_subprocess *subprocess;
+
+	if (!array_is_created(&test_subprocesses))
+		return FALSE;
+	array_foreach_elem(&test_subprocesses, subprocess) {
+		if (subprocess != NULL && subprocess->pid == pid)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 void test_subprocess_notify_signal_send(int signo, pid_t pid)
 {
+	/* Sub-processes ignore SIGHUP, so the notification would be lost. */
+	if (signo == SIGHUP && test_subprocess_pid_is_child(pid)) {
+		i_panic("test: SIGHUP can't notify a sub-process, "
+			"use SIGUSR1");
+	}
 	if (kill(pid, signo) < 0)
 		i_fatal("kill(%ld, SIG %d) failed: %m", (long)pid, signo);
 }
@@ -360,6 +378,11 @@ void test_subprocess_notify_signal_wait(int signo, unsigned int timeout_msecs)
 {
 	unsigned int i, count = timeout_msecs / 10;
 
+	/* Sub-processes ignore SIGHUP, so it would never arrive. */
+	if (signo == SIGHUP && test_subprocess_is_child()) {
+		i_panic("test: a sub-process can't wait for SIGHUP, "
+			"use SIGUSR1");
+	}
 	for (i = 0; i < count; i++) {
 		if (test_subprocess_notification_signal_received[signo])
 			return;

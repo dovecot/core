@@ -28,17 +28,21 @@ void test_subprocess_kill_all(unsigned int timeout_secs);
 
 bool test_subprocess_is_child(void);
 
-/* Send a notification signal (SIGHUP) to the given PID */
+/* Send a notification signal to the given PID. Sub-processes ignore SIGHUP, so
+   it can't be sent to them (panics). SIGHUP only notifies the parent process,
+   SIGUSR1 works in both directions. */
 void test_subprocess_notify_signal_send(int signo, pid_t pid);
-/* Send a notification signal to the parent process. */
+/* Send a notification signal (SIGHUP or SIGUSR1) to the parent process. */
 void test_subprocess_notify_signal_send_parent(int signo);
-/* Send a notification signal to all the subprocesses. */
+/* Send a notification signal to all the subprocesses. Use SIGUSR1, not
+   SIGHUP. */
 void test_subprocess_notify_signal_all(int signo);
 /* Reset any previously sent notification signals. */
 void test_subprocess_notify_signal_reset(int signo);
 /* Wait until a notification signal is sent, or return immediately if it was
    already sent. test_subprocess_notify_signal_reset() should be called before
    this to make sure it's not returning due to a previously sent signal.
+   A sub-process can't wait for SIGHUP (panics), use SIGUSR1.
    If the timeout is reached, i_fatal() is called. */
 void test_subprocess_notify_signal_wait(int signo, unsigned int timeout_msecs);
 
