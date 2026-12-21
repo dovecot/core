@@ -116,6 +116,7 @@ http_transfer_chunked_skip_token(struct http_transfer_chunked_istream *tcstream)
 		return 0;
 	if (tcstream->parsed_chars == 0)
 		return -1;
+	tcstream->parsed_chars = 0;
 	return 1;
 }
 
@@ -218,18 +219,13 @@ http_transfer_chunked_parse(struct http_transfer_chunked_istream *tcstream)
 				return 0;
 			/* fall through */
 		case HTTP_CHUNKED_PARSE_STATE_EXT_VALUE_STRING:
+			if ((ret = http_transfer_chunked_skip_qdtext(tcstream)) <= 0)
+				return ret;
 			if (*tcstream->cur == '"') {
 				tcstream->cur++;
 				tcstream->state = HTTP_CHUNKED_PARSE_STATE_EXT;
 				if (tcstream->cur >= tcstream->end)
 					return 0;
-			} else if ((ret = http_transfer_chunked_skip_qdtext(tcstream)) <= 0) {
-				if (ret < 0) {
-					io_stream_set_error(
-						&tcstream->istream.iostream,
-						"Invalid chunked extension value");
-				}
-				return ret;
 			} else if (*tcstream->cur == '\\') {
 				tcstream->cur++;
 				tcstream->state = HTTP_CHUNKED_PARSE_STATE_EXT_VALUE_ESCAPE;
@@ -252,6 +248,7 @@ http_transfer_chunked_parse(struct http_transfer_chunked_istream *tcstream)
 					_chr_sanitize(*tcstream->cur));
 				return -1;
 			}
+			tcstream->cur++;
 			tcstream->state =
 				HTTP_CHUNKED_PARSE_STATE_EXT_VALUE_STRING;
 			if (tcstream->cur >= tcstream->end)

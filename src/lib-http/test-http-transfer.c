@@ -75,6 +75,18 @@ valid_transfer_chunked_input_tests[] = {
 			"This is an even longer test payload..."
 			"...spread over three separate chunks..."
 			"...and also includes a trailer."
+	},
+	{	.in = "4;foo;bar=baz;qux=\"hello\"\r\n"
+			"test\r\n"
+			"0\r\n"
+			"\r\n",
+		.out = "test"
+	},
+	{	.in = "4;ext=\"a\\\"b\\\\\"\r\n"
+			"test\r\n"
+			"0\r\n"
+			"\r\n",
+		.out = "test"
 	}
 };
 
@@ -179,6 +191,26 @@ invalid_transfer_chunked_input_tests[] = {
 	// non-ASCII byte instead of size digit
 	"\x80\r\n"
 	"\r\n"
+	"0\r\n"
+	"\r\n",
+	// unterminated quoted chunk extension ending with escaped quote
+	"4;ext=\"\\\"\r\n"
+	"test\r\n"
+	"0\r\n"
+	"\r\n",
+	// empty chunk extension value
+	"4;ext=\r\n"
+	"test\r\n"
+	"0\r\n"
+	"\r\n",
+	// empty second chunk extension name
+	"4;ext=val;\r\n"
+	"test\r\n"
+	"0\r\n"
+	"\r\n",
+	// escaped control character in quoted chunk extension value
+	"4;ext=\"\\\r\"\r\n"
+	"test\r\n"
 	"0\r\n"
 	"\r\n"
 };
