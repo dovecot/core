@@ -372,8 +372,10 @@ static int o_stream_multiplex_flush(struct multiplex_ostream *mstream)
 
 	int ret = o_stream_flush(mstream->parent);
 	if (ret >= 0) {
-		if ((ret = o_stream_multiplex_sendv(mstream)) <= 0)
-			return ret;
+		if ((ret = o_stream_multiplex_sendv(mstream)) == 0)
+			return 0;
+	} else {
+		propagate_error(mstream);
 	}
 
 	/* a) Everything is flushed. See if one of the callbacks' flush
@@ -385,7 +387,7 @@ static int o_stream_multiplex_flush(struct multiplex_ostream *mstream)
 	   done. */
 	struct multiplex_ochannel *channel;
 	bool unfinished = FALSE;
-	bool failed = FALSE;
+	bool failed = ret < 0;
 	mstream->flushing++;
 	array_foreach_elem(&mstream->channels, channel) {
 		if (channel != NULL && channel->ostream.callback != NULL) {

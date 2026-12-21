@@ -306,14 +306,26 @@ static const enum ostream_multiplex_format failed_parent_formats[] = {
 	OSTREAM_MULTIPLEX_FORMAT_STREAM_CONTINUE,
 };
 
-static void test_failed_parent_pipe(int fds[2])
+static void test_failed_parent_pipe(int fds[2], bool close_reader)
 {
 	lib_signals_ignore(SIGPIPE, TRUE);
 	if (pipe(fds) < 0)
 		i_panic("pipe() failed: %m");
 	fd_set_nonblock(fds[1], TRUE);
-	/* no reader - writes to the pipe fail with EPIPE */
-	i_close_fd(&fds[0]);
+	if (close_reader)
+		i_close_fd(&fds[0]);
+}
+
+static void test_failed_parent_fill_pipe(int fd)
+{
+	unsigned char buf[IO_BLOCK_SIZE] = {};
+
+	/* The pipe capacity depends on the kernel's page size, so fill it
+	   up. Single bytes at the end fill up the last page. */
+	while (write(fd, buf, sizeof(buf)) > 0) ;
+	test_assert(errno == EAGAIN);
+	while (write(fd, buf, 1) > 0) ;
+	test_assert(errno == EAGAIN);
 }
 
 static void test_ostream_multiplex_failed_parent_uncork(void)
@@ -321,7 +333,8 @@ static void test_ostream_multiplex_failed_parent_uncork(void)
 	test_begin("ostream multiplex (parent fails when uncorked)");
 	for (unsigned int i = 0; i < N_ELEMENTS(failed_parent_formats); i++) {
 		int fds[2];
-		test_failed_parent_pipe(fds);
+		/* no reader - writes to the parent fail with EPIPE */
+		test_failed_parent_pipe(fds, TRUE);
 
 		struct ostream *os = o_stream_create_fd(fds[1], 1024);
 		o_stream_set_no_error_handling(os, TRUE);
@@ -349,12 +362,163 @@ static void test_ostream_multiplex_failed_parent_uncork(void)
 }
 
 struct test_failed_parent_context {
-	struct ostream *chan0;
+	struct ostream *chan0, *chan1;
 	int fd;
 	unsigned int callback_count;
+	int stream_errno;
+	bool closed;
 	bool send_failed;
 	bool output_hangs;
 };
+
+static int
+failed_parent_observe_callback(struct test_failed_parent_context *ctx)
+{
+	ctx->callback_count++;
+	ctx->stream_errno = ctx->chan0->stream_errno;
+	ctx->closed = ctx->chan0->closed;
+	return 1;
+}
+
+static void test_ostream_multiplex_failed_parent_flush(void)
+{
+	test_begin("ostream multiplex (parent flush fails)");
+	for (unsigned int i = 0; i < N_ELEMENTS(failed_parent_formats); i++) {
+		int fds[2];
+		test_failed_parent_pipe(fds, FALSE);
+		test_failed_parent_fill_pipe(fds[1]);
+
+		struct ioloop *ioloop = io_loop_create();
+		struct ostream *os = o_stream_create_fd(fds[1], SIZE_MAX);
+		o_stream_set_no_error_handling(os, TRUE);
+		struct test_failed_parent_context ctx = {
+			.chan0 = o_stream_create_multiplex(os, SIZE_MAX,
+				failed_parent_formats[i]),
+		};
+		o_stream_set_no_error_handling(ctx.chan0, TRUE);
+		o_stream_set_flush_callback(ctx.chan0,
+					    failed_parent_observe_callback,
+					    &ctx);
+
+		/* Leave data in the parent's buffer that its flush can't
+		   write to the full pipe, then drop the reader so the flush
+		   fails. */
+		test_assert_idx(o_stream_send(ctx.chan0, "hello", 5) > 0, i);
+		test_assert_idx(o_stream_get_buffer_used_size(os) > 0, i);
+		i_close_fd(&fds[0]);
+
+		void *context;
+		stream_flush_callback_t *flush_callback =
+			o_stream_get_flush_callback(os, &context);
+		test_assert_idx(flush_callback(context) < 0, i);
+		/* the callback must learn about the failure without having
+		   to touch the stream */
+		test_assert_idx(ctx.callback_count == 1, i);
+		test_assert_idx(ctx.stream_errno == EPIPE, i);
+		test_assert_idx(ctx.closed, i);
+
+		o_stream_unref(&ctx.chan0);
+		o_stream_unref(&os);
+		io_loop_destroy(&ioloop);
+		i_close_fd(&fds[1]);
+	}
+	test_end();
+}
+
+static void test_ostream_multiplex_failed_parent_flush_sendv(void)
+{
+	test_begin("ostream multiplex (parent fails in flush sendv)");
+	for (unsigned int i = 0; i < N_ELEMENTS(failed_parent_formats); i++) {
+		int fds[2];
+		test_failed_parent_pipe(fds, TRUE);
+
+		struct ostream *os = o_stream_create_fd(fds[1], 1024);
+		o_stream_set_no_error_handling(os, TRUE);
+		struct test_failed_parent_context ctx = {
+			.chan0 = o_stream_create_multiplex(os, SIZE_MAX,
+				failed_parent_formats[i]),
+		};
+		o_stream_set_no_error_handling(ctx.chan0, TRUE);
+		o_stream_set_flush_callback(ctx.chan0,
+					    failed_parent_observe_callback,
+					    &ctx);
+
+		/* The corked channel keeps the data to itself until the
+		   flush sends it to the parent. */
+		o_stream_cork(ctx.chan0);
+		test_assert_idx(o_stream_send(ctx.chan0, "hello", 5) == 5, i);
+		test_assert_idx(!os->closed, i);
+
+		void *context;
+		stream_flush_callback_t *flush_callback =
+			o_stream_get_flush_callback(os, &context);
+		test_assert_idx(flush_callback(context) < 0, i);
+		test_assert_idx(os->closed, i);
+		test_assert_idx(ctx.callback_count == 1, i);
+		test_assert_idx(ctx.stream_errno == EPIPE, i);
+		test_assert_idx(ctx.closed, i);
+
+		o_stream_unref(&ctx.chan0);
+		o_stream_unref(&os);
+		i_close_fd(&fds[1]);
+	}
+	test_end();
+}
+
+static int
+failed_parent_destroy_callback(struct test_failed_parent_context *ctx)
+{
+	ctx->callback_count++;
+	ctx->stream_errno = ctx->chan0->stream_errno;
+	ctx->closed = ctx->chan0->closed;
+	/* Like imap's client_output() destroying the client. */
+	o_stream_destroy(&ctx->chan0);
+	o_stream_destroy(&ctx->chan1);
+	return 1;
+}
+
+static void test_ostream_multiplex_failed_parent_flush_destroy(void)
+{
+	test_begin("ostream multiplex (parent fails, callback destroys channels)");
+	for (unsigned int i = 0; i < N_ELEMENTS(failed_parent_formats); i++) {
+		int fds[2];
+		test_failed_parent_pipe(fds, TRUE);
+
+		struct ostream *os = o_stream_create_fd(fds[1], 1024);
+		o_stream_set_no_error_handling(os, TRUE);
+		struct test_failed_parent_context ctx = {
+			.chan0 = o_stream_create_multiplex(os, SIZE_MAX,
+				failed_parent_formats[i]),
+		};
+		ctx.chan1 = o_stream_multiplex_add_channel(ctx.chan0, 1);
+		o_stream_set_no_error_handling(ctx.chan0, TRUE);
+		o_stream_set_no_error_handling(ctx.chan1, TRUE);
+		o_stream_set_flush_callback(ctx.chan0,
+					    failed_parent_destroy_callback,
+					    &ctx);
+
+		o_stream_cork(ctx.chan0);
+		o_stream_cork(ctx.chan1);
+		test_assert_idx(o_stream_send(ctx.chan0, "hello", 5) == 5, i);
+		test_assert_idx(o_stream_send(ctx.chan1, "world", 5) == 5, i);
+		test_assert_idx(!os->closed, i);
+
+		void *context;
+		stream_flush_callback_t *flush_callback =
+			o_stream_get_flush_callback(os, &context);
+		test_assert_idx(flush_callback(context) < 0, i);
+		test_assert_idx(os->closed, i);
+		test_assert_idx(ctx.callback_count == 1, i);
+		test_assert_idx(ctx.stream_errno == EPIPE, i);
+		test_assert_idx(ctx.closed, i);
+		test_assert_idx(ctx.chan0 == NULL, i);
+		test_assert_idx(ctx.chan1 == NULL, i);
+
+		o_stream_unref(&os);
+		i_close_fd(&fds[1]);
+	}
+	test_end();
+}
 
 static int
 failed_parent_send_callback(struct test_failed_parent_context *ctx)
@@ -380,7 +544,7 @@ static void test_ostream_multiplex_failed_parent_send_in_callback(void)
 	test_begin("ostream multiplex (parent fails when sending in callback)");
 	for (unsigned int i = 0; i < N_ELEMENTS(failed_parent_formats); i++) {
 		int fds[2];
-		test_failed_parent_pipe(fds);
+		test_failed_parent_pipe(fds, TRUE);
 
 		struct ioloop *ioloop = io_loop_create();
 		struct ostream *os = o_stream_create_fd(fds[1], 1024);
@@ -1037,6 +1201,9 @@ void test_ostream_multiplex(void)
 	test_ostream_multiplex_packet_cork_transfer_buffered_parent();
 	test_ostream_multiplex_stream_corked_failed_parent();
 	test_ostream_multiplex_failed_parent_uncork();
+	test_ostream_multiplex_failed_parent_flush();
+	test_ostream_multiplex_failed_parent_flush_sendv();
+	test_ostream_multiplex_failed_parent_flush_destroy();
 	test_ostream_multiplex_failed_parent_send_in_callback();
 	test_ostream_multiplex_packet_hang();
 	test_ostream_multiplex_packet_flush_callback();
