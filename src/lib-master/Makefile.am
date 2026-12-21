@@ -44,6 +44,9 @@ headers = \
 	storage-version.h \
 	syslog-util.h
 
+noinst_HEADERS = \
+	master-service-haproxy-private.h
+
 pkginc_libdir=$(pkgincludedir)
 pkginc_lib_HEADERS = $(headers)
 

@@ -7,6 +7,7 @@
 #include "str-sanitize.h"
 #include "master-service-private.h"
 #include "master-service-settings.h"
+#include "master-service-haproxy-private.h"
 
 #define HAPROXY_V1_MAX_HEADER_SIZE (108)
 
@@ -216,11 +217,13 @@ static int get_tlv(const unsigned char *kvdata, size_t dlen,
 }
 
 static int
-master_service_haproxy_parse_ssl_tlv(struct master_service_haproxy_conn *hpconn,
+master_service_haproxy_parse_ssl_tlv(pool_t pool,
+				     struct event *event ATTR_UNUSED,
+				     struct master_service_connection *conn,
 				     const struct haproxy_pp2_tlv_ssl *ssl_kv,
 				     const char **error_r)
 {
-	hpconn->conn.haproxy.ssl = (ssl_kv->client & (PP2_CLIENT_SSL)) != 0;
+	conn->haproxy.ssl = (ssl_kv->client & (PP2_CLIENT_SSL)) != 0;
 
 	/* The client byte indicates whether a client certificate was
 	   presented on this connection or session. Only trust the
@@ -231,7 +234,7 @@ master_service_haproxy_parse_ssl_tlv(struct master_service_haproxy_conn *hpconn,
 		 (PP2_CLIENT_CERT_CONN | PP2_CLIENT_CERT_SESS)) != 0;
 	bool client_cert_verified =
 		client_cert_present && ssl_kv->verify == 0;
-	hpconn->conn.haproxy.ssl_client_cert = client_cert_verified;
+	conn->haproxy.ssl_client_cert = client_cert_verified;
 
 	/* try parse some more */
 	for(size_t i = 0; i < ssl_kv->len;) {
@@ -251,18 +254,18 @@ master_service_haproxy_parse_ssl_tlv(struct master_service_haproxy_conn *hpconn,
 		case PP2_SUBTYPE_SSL_CN:
 			if (!client_cert_verified)
 				break;
-			hpconn->conn.haproxy.cert_common_name =
-				p_strndup(hpconn->pool, kv.data, kv.len);
+			conn->haproxy.cert_common_name =
+				p_strndup(pool, kv.data, kv.len);
 			break;
 		}
 	}
 	return 0;
 }
 
-static int
-master_service_haproxy_parse_tlv(struct master_service_haproxy_conn *hpconn,
-				 const unsigned char *buf, size_t blen,
-				 const char **error_r)
+int master_service_haproxy_parse_tlv(pool_t pool, struct event *event,
+				     struct master_service_connection *conn,
+				     const unsigned char *buf, size_t blen,
+				     const char **error_r)
 {
 	for(size_t i = 0; i < blen;) {
 		struct haproxy_pp2_tlv kv;
@@ -277,15 +280,14 @@ master_service_haproxy_parse_tlv(struct master_service_haproxy_conn *hpconn,
                 /* skip unsupported values */
                 switch(kv.type) {
 		case PP2_TYPE_ALPN:
-			hpconn->conn.haproxy.alpn_size = kv.len;
-			hpconn->conn.haproxy.alpn =
-				p_memdup(hpconn->pool, kv.data, kv.len);
+			conn->haproxy.alpn_size = kv.len;
+			conn->haproxy.alpn = p_memdup(pool, kv.data, kv.len);
 			break;
                 case PP2_TYPE_AUTHORITY:
                         /* store hostname somewhere */
-                        hpconn->conn.haproxy.hostname =
-				p_strndup(hpconn->pool, kv.data, kv.len);
-			if (!connection_is_valid_dns_name(hpconn->conn.haproxy.hostname)) {
+                        conn->haproxy.hostname =
+				p_strndup(pool, kv.data, kv.len);
+			if (!connection_is_valid_dns_name(conn->haproxy.hostname)) {
 				*error_r = t_strdup_printf(
 						"get_tlv(%d) failed: Invalid characters in value",
 						PP2_TYPE_AUTHORITY);
@@ -298,7 +300,7 @@ master_service_haproxy_parse_tlv(struct master_service_haproxy_conn *hpconn,
 							   "Truncated data", i);
 				return -1;
 			}
-                        if (master_service_haproxy_parse_ssl_tlv(hpconn, &ssl_kv, error_r)<0)
+                        if (master_service_haproxy_parse_ssl_tlv(pool, event, conn, &ssl_kv, error_r)<0)
 				return -1;
                         break;
 		}
@@ -310,8 +312,8 @@ master_service_haproxy_parse_tlv(struct master_service_haproxy_conn *hpconn,
 /* reasonable max size for haproxy data */
 #define HAPROXY_READ_SIZE 1500
 
-static int
-master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
+int master_service_haproxy_read(pool_t pool, struct event *event,
+				struct master_service_connection *conn)
 {
 	/* Ensure buffer is aligned */
 	unsigned char rbuf_full[HAPROXY_READ_SIZE + sizeof(uint32_t)];
@@ -324,8 +326,8 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 			const struct haproxy_data_v2 data;
 		} v2;
 	} *buf;
-	struct ip_addr *real_remote_ip = &hpconn->conn.remote_ip;
-	int fd = hpconn->conn.fd;
+	struct ip_addr *real_remote_ip = &conn->remote_ip;
+	int fd = conn->fd;
 	struct ip_addr local_ip, remote_ip;
 	in_port_t local_port, remote_port;
 	size_t size,i,want;
@@ -342,7 +344,7 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 	/* see if there is a HAPROXY protocol command waiting */
 	if ((ret = master_service_haproxy_recv(fd, rbuf, sizeof(*buf), MSG_PEEK))<=0) {
 		if (ret < 0)
-			e_info(hpconn->event, "Client disconnected (rip=%s): %m",
+			e_info(event, "Client disconnected (rip=%s): %m",
 			       net_ip2addr(real_remote_ip));
 		return ret;
 	/* see if there is a haproxy command, 8 is used later on as well */
@@ -353,7 +355,7 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 		   memcmp(buf->v2.hdr.sig, haproxy_v2sig, sizeof(haproxy_v2sig)) == 0) {
 		want = ntohs(buf->v2.hdr.len) + sizeof(buf->v2.hdr);
 		if (want > HAPROXY_READ_SIZE) {
-			e_error(hpconn->event,
+			e_error(event,
 				"Client disconnected: Too long header (rip=%s)",
 				net_ip2addr(real_remote_ip));
 			return -1;
@@ -361,14 +363,14 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 
 		if ((ret = master_service_haproxy_recv(fd, rbuf, want, MSG_WAITALL))<=0) {
 			if (ret < 0)
-				e_info(hpconn->event,
+				e_info(event,
 				       "Client disconnected (rip=%s): %m",
 				       net_ip2addr(real_remote_ip));
 			return ret;
 		}
 
 		if (ret != (ssize_t)want) {
-			e_info(hpconn->event,
+			e_info(event,
 			       "Client disconnected: Failed to read full header (rip=%s)",
 				net_ip2addr(real_remote_ip));
 			return -1;
@@ -376,17 +378,17 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 		version = HAPROXY_VERSION_2;
 	} else {
 		/* it wasn't haproxy data */
-		e_error(hpconn->event, "Client disconnected: "
+		e_error(event, "Client disconnected: "
 			"Failed to read valid HAproxy data (rip=%s)",
 			net_ip2addr(real_remote_ip));
 		return -1;
 	}
 
 	/* don't update true connection data until we succeed */
-	local_ip = hpconn->conn.local_ip;
-	remote_ip = hpconn->conn.remote_ip;
-	local_port = hpconn->conn.local_port;
-	remote_port = hpconn->conn.remote_port;
+	local_ip = conn->local_ip;
+	remote_ip = conn->remote_ip;
+	local_port = conn->local_port;
+	remote_port = conn->remote_port;
 
 	/* protocol version 2 */
 	if (version == HAPROXY_VERSION_2) {
@@ -397,7 +399,7 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 		i_assert(ret >= (ssize_t)sizeof(buf->v2.hdr));
 
 		if ((hdr->ver_cmd & 0xf0) != 0x20) {
-			e_error(hpconn->event, "Client disconnected: "
+			e_error(event, "Client disconnected: "
 				"Unsupported protocol version (version=%02x, rip=%s)",
 				(hdr->ver_cmd & 0xf0) >> 4,
 				net_ip2addr(real_remote_ip));
@@ -410,10 +412,10 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 		   because TLVs begin after that. */
 		i = 0;
 
-		event_set_append_log_prefix(hpconn->event, "haproxy(v2): ");
+		event_set_append_log_prefix(event, "haproxy(v2): ");
 
 		if (ret < (ssize_t)size) {
-			e_error(hpconn->event, "Client disconnected: "
+			e_error(event, "Client disconnected: "
 				"Protocol payload length does not match header "
 				"(got=%zu, expect=%zu, rip=%s)",
 				(size_t)ret, size, net_ip2addr(real_remote_ip));
@@ -432,7 +434,7 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 		case HAPROXY_CMD_PROXY:
 			if ((hdr->fam & 0x0f) != HAPROXY_SOCK_STREAM) {
 				/* UDP makes no sense currently */
-				e_error(hpconn->event, "Client disconnected: "
+				e_error(event, "Client disconnected: "
 					"Not using TCP (type=%02x, rip=%s)",
 					(hdr->fam & 0x0f), net_ip2addr(real_remote_ip));
 				return -1;
@@ -441,7 +443,7 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 			case HAPROXY_AF_INET:
 				/* IPv4 */
 				if (hdr_len < sizeof(data->addr.ip4)) {
-					e_error(hpconn->event, "Client disconnected: "
+					e_error(event, "Client disconnected: "
 						"IPv4 data is incomplete (rip=%s)",
 						net_ip2addr(real_remote_ip));
 					return -1;
@@ -457,7 +459,7 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 			case HAPROXY_AF_INET6:
 				/* IPv6 */
 				if (hdr_len < sizeof(data->addr.ip6)) {
-					e_error(hpconn->event, "Client disconnected: "
+					e_error(event, "Client disconnected: "
 						"IPv6 data is incomplete (rip=%s)",
 						net_ip2addr(real_remote_ip));
 					return -1;
@@ -473,13 +475,13 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 			case HAPROXY_AF_UNSPEC:
 			case HAPROXY_AF_UNIX:
 				/* unsupported; ignored */
-				e_error(hpconn->event, "Unsupported address family "
+				e_error(event, "Unsupported address family "
 					"(family=%02x, rip=%s)", (hdr->fam & 0xf0) >> 4,
 					net_ip2addr(real_remote_ip));
 				break;
 			default:
 				/* unsupported; error */
-				e_error(hpconn->event, "Client disconnected: "
+				e_error(event, "Client disconnected: "
 					"Unknown address family "
 					"(family=%02x, rip=%s)", (hdr->fam & 0xf0) >> 4,
 					net_ip2addr(real_remote_ip));
@@ -487,7 +489,7 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 			}
 			break;
 		default:
-			e_error(hpconn->event, "Client disconnected: "
+			e_error(event, "Client disconnected: "
 				"Invalid command (cmd=%02x, rip=%s)",
 				(hdr->ver_cmd & 0x0f),
 				net_ip2addr(real_remote_ip));
@@ -495,13 +497,13 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 		}
 
 		if (i > size) {
-			e_error(hpconn->event, "Client disconnected: "
+			e_error(event, "Client disconnected: "
 				"Invalid header size (size=%zu, tlv offset=%zu)",
 				size, i);
 			return -1; /* not a supported command */
 		}
-		if (master_service_haproxy_parse_tlv(hpconn, PTR_OFFSET(rbuf, i), size-i, &error) < 0) {
-			e_error(hpconn->event, "Client disconnected: "
+		if (master_service_haproxy_parse_tlv(pool, event, conn, PTR_OFFSET(rbuf, i), size-i, &error) < 0) {
+			e_error(event, "Client disconnected: "
 				"Invalid TLV: %s (cmd=%02x, rip=%s)",
 				error,
 				(hdr->ver_cmd & 0x0f),
@@ -528,12 +530,12 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 		i_assert(strcmp(*fields, "PROXY") == 0);
 		fields++;
 
-		event_drop_parent_log_prefixes(hpconn->event, 1);
-		event_set_append_log_prefix(hpconn->event, "haproxy(v1): ");
+		event_drop_parent_log_prefixes(event, 1);
+		event_set_append_log_prefix(event, "haproxy(v1): ");
 
 		/* protocol */
 		if (*fields == NULL) {
-			e_error(hpconn->event, "Client disconnected: "
+			e_error(event, "Client disconnected: "
 				"Field for proxied protocol is missing "
 				"(rip=%s)", net_ip2addr(real_remote_ip));
 			return -1;
@@ -545,7 +547,7 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 		} else if (strcmp(*fields, "UNKNOWN") == 0) {
 			family = 0;
 		} else {
-			e_error(hpconn->event, "Client disconnected: "
+			e_error(event, "Client disconnected: "
 				"Unknown proxied protocol "
 				"(protocol=`%s', rip=%s)", str_sanitize(*fields, 64),
 				net_ip2addr(real_remote_ip));
@@ -556,14 +558,14 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 		if (family != 0) {
 			/* remote address */
 			if (*fields == NULL) {
-				e_error(hpconn->event, "Client disconnected: "
+				e_error(event, "Client disconnected: "
 					"Field for proxied remote address is missing "
 					"(rip=%s)", net_ip2addr(real_remote_ip));
 				return -1;
 			}
 			if (net_addr2ip(*fields, &remote_ip) < 0 ||
 				remote_ip.family != family) {
-				e_error(hpconn->event, "Client disconnected: "
+				e_error(event, "Client disconnected: "
 					"Proxied remote address is invalid "
 					"(address=`%s', rip=%s)", str_sanitize(*fields, 64),
 					net_ip2addr(real_remote_ip));
@@ -573,14 +575,14 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 
 			/* local address */
 			if (*fields == NULL) {
-				e_error(hpconn->event, "Client disconnected: "
+				e_error(event, "Client disconnected: "
 					"Field for proxied local address is missing "
 					"(rip=%s)", net_ip2addr(real_remote_ip));
 				return -1;
 			}
 			if (net_addr2ip(*fields, &local_ip) < 0 ||
 				local_ip.family != family) {
-				e_error(hpconn->event, "Client disconnected: "
+				e_error(event, "Client disconnected: "
 					"Proxied local address is invalid "
 					"(address=`%s', rip=%s)", str_sanitize(*fields, 64),
 					net_ip2addr(real_remote_ip));
@@ -590,13 +592,13 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 
 			/* remote port */
 			if (*fields == NULL) {
-				e_error(hpconn->event, "Client disconnected: "
+				e_error(event, "Client disconnected: "
 					"Field for proxied local port is missing "
 					"(rip=%s)", net_ip2addr(real_remote_ip));
 				return -1;
 			}
 			if (net_str2port(*fields, &remote_port) < 0) {
-				e_error(hpconn->event, "Client disconnected: "
+				e_error(event, "Client disconnected: "
 					"Proxied remote port is invalid "
 					"(port=`%s', rip=%s)", str_sanitize(*fields, 64),
 					net_ip2addr(real_remote_ip));
@@ -606,13 +608,13 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 
 			/* local port */
 			if (*fields == NULL) {
-				e_error(hpconn->event, "Client disconnected: "
+				e_error(event, "Client disconnected: "
 					"Field for proxied local port is missing "
 					"(rip=%s)", net_ip2addr(real_remote_ip));
 				return -1;
 			}
 			if (net_str2port(*fields, &local_port) < 0) {
-				e_error(hpconn->event, "Client disconnected: "
+				e_error(event, "Client disconnected: "
 					"Proxied local port is invalid "
 					"(port=`%s', rip=%s)", str_sanitize(*fields, 64),
 					net_ip2addr(real_remote_ip));
@@ -621,7 +623,7 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 			fields++;
 
 			if (*fields != NULL) {
-				e_error(hpconn->event, "Client disconnected: "
+				e_error(event, "Client disconnected: "
 					"Header line has spurious extra field "
 					"(field=`%s', rip=%s)", str_sanitize(*fields, 64),
 					net_ip2addr(real_remote_ip));
@@ -632,12 +634,12 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 
 		if ((ret = master_service_haproxy_recv(fd, rbuf, size, 0))<=0) {
 			if (ret < 0)
-				e_info(hpconn->event,
+				e_info(event,
 				       "Client disconnected (rip=%s): %m",
 				       net_ip2addr(real_remote_ip));
 			return ret;
 		} else if (ret != (ssize_t)size) {
-			e_error(hpconn->event, "Client disconnected: "
+			e_error(event, "Client disconnected: "
 				"Failed to read full header (rip=%s)",
 				net_ip2addr(real_remote_ip));
 			return -1;
@@ -648,11 +650,11 @@ master_service_haproxy_read(struct master_service_haproxy_conn *hpconn)
 	}
 
 	/* assign data from proxy */
-	hpconn->conn.local_ip = local_ip;
-	hpconn->conn.remote_ip = remote_ip;
-	hpconn->conn.local_port = local_port;
-	hpconn->conn.remote_port = remote_port;
-	hpconn->conn.haproxied = TRUE;
+	conn->local_ip = local_ip;
+	conn->remote_ip = remote_ip;
+	conn->local_port = local_port;
+	conn->remote_port = remote_port;
+	conn->haproxied = TRUE;
 
 	return 1;
 }
@@ -662,7 +664,8 @@ master_service_haproxy_input(struct master_service_haproxy_conn *hpconn)
 {
 	int ret;
 
-	if ((ret = master_service_haproxy_read(hpconn)) <= 0) {
+	if ((ret = master_service_haproxy_read(hpconn->pool, hpconn->event,
+					       &hpconn->conn)) <= 0) {
 		if (ret < 0)
 			master_service_haproxy_conn_failure(hpconn);
 	} else {
