@@ -321,11 +321,20 @@ int master_service_haproxy_parse_tlv(pool_t pool, struct event *event,
 
                 /* skip unsupported values */
                 switch(kv.type) {
-		case PP2_TYPE_ALPN:
+		case PP2_TYPE_ALPN: {
+			const char *alpn =
+				haproxy_tlv_strdup(pool, kv.data, kv.len);
+			if (alpn == NULL) {
+				*error_r = t_strdup_printf(
+						"get_tlv(%d) failed: Invalid characters in value",
+						PP2_TYPE_ALPN);
+				return -1;
+			}
 			conn->haproxy.alpn_size = kv.len;
 			conn->haproxy.alpn = kv.len == 0 ? NULL :
-				p_memdup(pool, kv.data, kv.len);
+				(const unsigned char *)alpn;
 			break;
+		}
                 case PP2_TYPE_AUTHORITY: {
 			const char *name =
 				haproxy_tlv_strdup(pool, kv.data, kv.len);
