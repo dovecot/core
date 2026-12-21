@@ -58,6 +58,12 @@ typedef int normalizer_func_t(const void *input, size_t size,
 extern const unsigned char utf8_replacement_char[UTF8_REPLACEMENT_CHAR_LEN];
 extern const uint8_t *const uni_utf8_non1_bytes;
 
+/* C0, DEL and C1 control characters. */
+static inline bool ATTR_CONST uni_is_control_char(unichar_t chr)
+{
+	return chr < 0x20 || (chr >= 0x7f && chr <= 0x9f);
+}
+
 static inline bool ATTR_PURE uni_is_valid_ucs4(unichar_t chr)
 {
 	return (!UTF16_VALID_HIGH_SURROGATE(chr) &&

@@ -35,7 +35,7 @@ str_sanitize_skip_start_utf8(const char *src, uintmax_t max_chars)
 		int len = uni_utf8_get_char(src+i, &chr);
 		if (len <= 0)
 			break;
-		if (i_iscntrl(src[i]))
+		if (uni_is_control_char(chr))
 			break;
 		c++;
 		i += len;
@@ -94,40 +94,43 @@ void str_sanitize_append(string_t *dest, const char *src, size_t max_bytes)
 	}
 }
 
-void str_sanitize_append_utf8(string_t *dest, const char *src,
-			      uintmax_t max_cps)
+void str_sanitize_append_utf8_data(string_t *dest, const void *src,
+				   size_t size, uintmax_t max_cps)
 {
-	size_t last_pos = 0;
+	const unsigned char *data = src;
+	size_t last_pos = 0, i = 0;
 	unichar_t chr;
 	uintmax_t c;
-	size_t i;
 
 	i_assert(max_cps > 0);
 
-	for (i = 0, c = 0; c < max_cps && src[i] != '\0'; ) {
-		int len = uni_utf8_get_char(src+i, &chr);
-		if (len == 0)
-			break; /* input ended too early */
+	for (c = 0; c < max_cps && i < size; c++) {
+		int len = uni_utf8_get_char_n(data + i, size - i, &chr);
 
 		last_pos = str_len(dest);
-		if (len < 0) {
-			/* invalid UTF-8 */
+		if (len <= 0) {
+			/* invalid or incomplete UTF-8 */
 			str_append(dest, UNICODE_REPLACEMENT_CHAR_UTF8);
 			i++;
-			continue;
+		} else {
+			if (uni_is_control_char(chr))
+				str_append(dest, UNICODE_REPLACEMENT_CHAR_UTF8);
+			else
+				str_append_data(dest, data + i, len);
+			i += len;
 		}
-		if (i_iscntrl(src[i]))
-			str_append(dest, UNICODE_REPLACEMENT_CHAR_UTF8);
-		else
-			str_append_data(dest, src+i, len);
-		i += len;
-		c++;
 	}
 
-	if (src[i] != '\0') {
+	if (i < size) {
 		str_truncate(dest, last_pos);
 		str_append(dest, UNICODE_HORIZONTAL_ELLIPSIS_CHAR_UTF8);
 	}
+}
+
+void str_sanitize_append_utf8(string_t *dest, const char *src,
+			      uintmax_t max_cps)
+{
+	str_sanitize_append_utf8_data(dest, src, strlen(src), max_cps);
 }
 
 const char *str_sanitize(const char *src, size_t max_bytes)
@@ -164,3 +167,11 @@ const char *str_sanitize_utf8(const char *src, uintmax_t max_cps)
 	return str_c(str);
 }
 
+const char *str_sanitize_utf8_data(const void *src, size_t size,
+				   uintmax_t max_cps)
+{
+	string_t *str = t_str_new(I_MIN(max_cps, 256));
+
+	str_sanitize_append_utf8_data(str, src, size, max_cps);
+	return str_c(str);
+}
