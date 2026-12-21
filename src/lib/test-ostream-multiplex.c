@@ -301,6 +301,118 @@ static void test_ostream_multiplex_stream_corked_failed_parent(void)
 	test_end();
 }
 
+static const enum ostream_multiplex_format failed_parent_formats[] = {
+	OSTREAM_MULTIPLEX_FORMAT_PACKET,
+	OSTREAM_MULTIPLEX_FORMAT_STREAM_CONTINUE,
+};
+
+static void test_failed_parent_pipe(int fds[2])
+{
+	lib_signals_ignore(SIGPIPE, TRUE);
+	if (pipe(fds) < 0)
+		i_panic("pipe() failed: %m");
+	fd_set_nonblock(fds[1], TRUE);
+	/* no reader - writes to the pipe fail with EPIPE */
+	i_close_fd(&fds[0]);
+}
+
+static void test_ostream_multiplex_failed_parent_uncork(void)
+{
+	test_begin("ostream multiplex (parent fails when uncorked)");
+	for (unsigned int i = 0; i < N_ELEMENTS(failed_parent_formats); i++) {
+		int fds[2];
+		test_failed_parent_pipe(fds);
+
+		struct ostream *os = o_stream_create_fd(fds[1], 1024);
+		o_stream_set_no_error_handling(os, TRUE);
+		struct ostream *chan0 = o_stream_create_multiplex(os, SIZE_MAX,
+			failed_parent_formats[i]);
+		struct ostream *chan1 = o_stream_multiplex_add_channel(chan0, 1);
+		o_stream_set_no_error_handling(chan0, TRUE);
+		o_stream_set_no_error_handling(chan1, TRUE);
+
+		/* The multiplex corks the parent while sending, so the data
+		   is only buffered. The write fails when uncorking. */
+		test_assert_idx(o_stream_send(chan0, "hello", 5) < 0, i);
+		test_assert_idx(os->closed, i);
+		test_assert_idx(chan0->stream_errno == EPIPE, i);
+		test_assert_idx(chan0->closed, i);
+		test_assert_idx(chan1->stream_errno == EPIPE, i);
+		test_assert_idx(chan1->closed, i);
+
+		o_stream_unref(&chan1);
+		o_stream_unref(&chan0);
+		o_stream_unref(&os);
+		i_close_fd(&fds[1]);
+	}
+	test_end();
+}
+
+struct test_failed_parent_context {
+	struct ostream *chan0;
+	int fd;
+	unsigned int callback_count;
+	bool send_failed;
+	bool output_hangs;
+};
+
+static int
+failed_parent_send_callback(struct test_failed_parent_context *ctx)
+{
+	ctx->callback_count++;
+	/* Like imap's client_output(): a command writes its output and
+	   waits for more room. Afterwards either the output has failed and
+	   is closed, or the fd ostream must have IO_WRITE to continue the
+	   command (imap's client_check_command_hangs()). */
+	ctx->send_failed = o_stream_send(ctx->chan0, "hello", 5) < 0;
+	if (!ctx->chan0->closed) {
+		o_stream_set_flush_pending(ctx->chan0, TRUE);
+		if ((io_loop_find_fd_conditions(current_ioloop, ctx->fd) &
+		     IO_WRITE) == 0)
+			ctx->output_hangs = TRUE;
+	}
+	io_loop_stop(current_ioloop);
+	return 1;
+}
+
+static void test_ostream_multiplex_failed_parent_send_in_callback(void)
+{
+	test_begin("ostream multiplex (parent fails when sending in callback)");
+	for (unsigned int i = 0; i < N_ELEMENTS(failed_parent_formats); i++) {
+		int fds[2];
+		test_failed_parent_pipe(fds);
+
+		struct ioloop *ioloop = io_loop_create();
+		struct ostream *os = o_stream_create_fd(fds[1], 1024);
+		o_stream_set_no_error_handling(os, TRUE);
+		struct test_failed_parent_context ctx = {
+			.chan0 = o_stream_create_multiplex(os, SIZE_MAX,
+				failed_parent_formats[i]),
+			.fd = fds[1],
+		};
+		o_stream_set_no_error_handling(ctx.chan0, TRUE);
+		o_stream_set_flush_callback(ctx.chan0,
+					    failed_parent_send_callback, &ctx);
+		o_stream_set_flush_pending(ctx.chan0, TRUE);
+
+		struct timeout *to = timeout_add(5000, io_loop_stop,
+						 current_ioloop);
+		io_loop_run(ioloop);
+		timeout_remove(&to);
+
+		test_assert_idx(ctx.callback_count == 1, i);
+		test_assert_idx(ctx.send_failed, i);
+		test_assert_idx(!ctx.output_hangs, i);
+		test_assert_idx(ctx.chan0->closed, i);
+
+		o_stream_unref(&ctx.chan0);
+		o_stream_unref(&os);
+		io_loop_destroy(&ioloop);
+		i_close_fd(&fds[1]);
+	}
+	test_end();
+}
+
 struct test_hang_context {
 	struct istream *input1, *input2;
 	size_t sent_bytes, sent2_bytes;
@@ -924,6 +1036,8 @@ void test_ostream_multiplex(void)
 	test_ostream_multiplex_packet_cork_transfer();
 	test_ostream_multiplex_packet_cork_transfer_buffered_parent();
 	test_ostream_multiplex_stream_corked_failed_parent();
+	test_ostream_multiplex_failed_parent_uncork();
+	test_ostream_multiplex_failed_parent_send_in_callback();
 	test_ostream_multiplex_packet_hang();
 	test_ostream_multiplex_packet_flush_callback();
 	test_ostream_multiplex_stream_flush_destroy();

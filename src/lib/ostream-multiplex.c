@@ -124,6 +124,16 @@ static void propagate_error(struct multiplex_ostream *mstream)
 					    "%s", error);
 		}
 	}
+	if (!mstream->parent->closed)
+		return;
+	/* The parent failed and closed itself, so its IO is gone and the
+	   channels' flush callbacks won't be called anymore. Close the
+	   channels like o_stream_copy_error_from_parent() does, since
+	   callers detect a failed output by it being closed. */
+	array_foreach_elem(&mstream->channels, channel) {
+		if (channel != NULL)
+			o_stream_close(&channel->ostream.ostream);
+	}
 }
 
 static struct multiplex_ochannel *get_next_channel(struct multiplex_ostream *mstream)
@@ -340,6 +350,12 @@ o_stream_multiplex_sendv(struct multiplex_ostream *mstream)
 	}
 	if (mstream->parent_corked)
 		multiplex_cork_parent(mstream, FALSE);
+	if (mstream->parent->stream_errno != 0) {
+		/* The data was only buffered while the parent was corked.
+		   Uncorking writes it, which can fail. */
+		propagate_error(mstream);
+		return -1;
+	}
 	return all_sent;
 }
 
