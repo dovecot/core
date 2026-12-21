@@ -1,6 +1,7 @@
 /* Copyright (c) Dovecot authors, see the included COPYING file */
 
 #include "lib.h"
+#include "buffer.h"
 #include "write-full.h"
 #include "test-common.h"
 #include "master-service-haproxy-private.h"
@@ -295,11 +296,125 @@ static void test_master_service_haproxy_v1(void)
 	test_end();
 }
 
+struct v2_test {
+	const char *name;
+	/* The family and length fields as written in the header. The length
+	   must match the bytes that follow it. */
+	uint8_t fam;
+	uint16_t len;
+	/* AF_UNIX address block: each path is zero-padded to 108 bytes. */
+	const char *unix_src, *unix_dst;
+	/* Bytes left out of the end of the AF_UNIX address block. */
+	size_t unix_trim;
+	/* Address block of the other families, written as is. */
+	const unsigned char *addr;
+	size_t addr_size;
+	const unsigned char *tlvs;
+	size_t tlvs_size;
+	struct read_expect expect;
+};
+
+#define V2_ADDR(str) \
+	.addr = (const unsigned char *)(str), .addr_size = sizeof(str) - 1
+#define V2_TLVS(str) \
+	.tlvs = (const unsigned char *)(str), .tlvs_size = sizeof(str) - 1
+#define V2_UNIX_PATH_SIZE 108
+#define V2_UNIX_ADDR_SIZE (2 * V2_UNIX_PATH_SIZE)
+
+static void
+test_master_service_haproxy_v2_append_path(buffer_t *buf, const char *path)
+{
+	i_assert(path != NULL && strlen(path) <= V2_UNIX_PATH_SIZE);
+	buffer_append(buf, path, strlen(path));
+	buffer_append_zero(buf, V2_UNIX_PATH_SIZE - strlen(path));
+}
+
+static void
+test_master_service_haproxy_v2_write(buffer_t *buf, const struct v2_test *test)
+{
+	buffer_append(buf, "\x0D\x0A\x0D\x0A\x00\x0D\x0A\x51\x55\x49\x54\x0A", 12);
+	/* version 2, command PROXY */
+	buffer_append_c(buf, 0x21);
+	buffer_append_c(buf, test->fam);
+	buffer_append_c(buf, test->len >> 8);
+	buffer_append_c(buf, test->len & 0xff);
+	if (test->unix_src != NULL) {
+		test_master_service_haproxy_v2_append_path(buf, test->unix_src);
+		test_master_service_haproxy_v2_append_path(buf, test->unix_dst);
+		buffer_set_used_size(buf, buffer_get_used_size(buf) -
+				     test->unix_trim);
+	}
+	buffer_append(buf, test->addr, test->addr_size);
+	buffer_append(buf, test->tlvs, test->tlvs_size);
+}
+
+static void test_master_service_haproxy_v2(void)
+{
+	static const struct v2_test tests[] = {
+		/* control: the IPv4 address block is skipped before the TLVs */
+		{ .name = "tcp4 with authority",
+		  .fam = 0x11, .len = 24,
+		  V2_ADDR("\x0a\x00\x00\x01" "\x0a\x00\x00\x02"
+			  "\x04\xd2" "\x00\x50"),
+		  V2_TLVS("\x02\x00\x09" "a.example"),
+		  .expect = { .ret = 1, .hostname = "a.example",
+			      .remote_ip = "10.0.0.1", .local_ip = "10.0.0.2",
+			      .remote_port = 1234, .local_port = 80 } },
+		{ .name = "unix with authority",
+		  .fam = 0x31, .len = V2_UNIX_ADDR_SIZE + 12,
+		  .unix_src = "/run/example.sock", .unix_dst = "/run/other.sock",
+		  V2_TLVS("\x02\x00\x09" "a.example"),
+		  .expect = { .ret = 1,
+			      .error = "Unsupported address family",
+			      .hostname = "a.example",
+			      .remote_ip = "", .local_ip = "" } },
+		{ .name = "unix without TLVs",
+		  .fam = 0x31, .len = V2_UNIX_ADDR_SIZE,
+		  .unix_src = "/run/example.sock", .unix_dst = "/run/other.sock",
+		  .expect = { .ret = 1,
+			      .error = "Unsupported address family",
+			      .remote_ip = "", .local_ip = "" } },
+		{ .name = "unspec with authority",
+		  .fam = 0x01, .len = 12,
+		  V2_TLVS("\x02\x00\x09" "a.example"),
+		  .expect = { .ret = 1,
+			      .error = "Unsupported address family",
+			      .hostname = "a.example",
+			      .remote_ip = "", .local_ip = "" } },
+		{ .name = "unix with addresses one byte short",
+		  .fam = 0x31, .len = V2_UNIX_ADDR_SIZE - 1, .unix_trim = 1,
+		  .unix_src = "/run/example.sock", .unix_dst = "/run/other.sock",
+		  .expect = { .ret = -1,
+			      .error = "UNIX data is incomplete" } },
+		{ .name = "unix with incomplete addresses",
+		  .fam = 0x31, .len = 17,
+		  V2_ADDR("/run/example.sock"),
+		  .expect = { .ret = -1,
+			      .error = "UNIX data is incomplete" } },
+	};
+
+	test_begin("haproxy v2 header");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) T_BEGIN {
+		const struct v2_test *test = &tests[i];
+		buffer_t *buf = t_buffer_create(512);
+
+		test_master_service_haproxy_v2_write(buf, test);
+		/* the header is 16 bytes */
+		test_assert_cmp_idx(buffer_get_used_size(buf) - 16, ==,
+				    test->len, i);
+		test_master_service_haproxy_read(buffer_get_data(buf, NULL),
+						 buffer_get_used_size(buf),
+						 &test->expect, i);
+	} T_END;
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
 		test_master_service_haproxy_tlv,
 		test_master_service_haproxy_v1,
+		test_master_service_haproxy_v2,
 		NULL
 	};
 	return test_run(test_functions);

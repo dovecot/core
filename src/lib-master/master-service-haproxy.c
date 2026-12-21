@@ -526,9 +526,19 @@ int master_service_haproxy_read(pool_t pool, struct event *event,
 				remote_port = ntohs(data->addr.ip6.src_port);
 				i += sizeof(data->addr.ip6);
 				break;
-			case HAPROXY_AF_UNSPEC:
 			case HAPROXY_AF_UNIX:
-				/* unsupported; ignored */
+				/* unsupported; ignored, but skip the addresses */
+				if (hdr_len < sizeof(data->addr.unx)) {
+					e_error(event, "Client disconnected: "
+						"UNIX data is incomplete (rip=%s)",
+						net_ip2addr(real_remote_ip));
+					return -1;
+				}
+				i += sizeof(data->addr.unx);
+				/* fall through */
+			case HAPROXY_AF_UNSPEC:
+				/* unsupported; ignored. The AF_UNSPEC address
+				   block is empty, so i is already at the TLVs. */
 				e_error(event, "Unsupported address family "
 					"(family=%02x, rip=%s)", (hdr->fam & 0xf0) >> 4,
 					net_ip2addr(real_remote_ip));
