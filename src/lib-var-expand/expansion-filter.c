@@ -1361,9 +1361,15 @@ static int transfer_to_tm(const struct var_expand_statement *stmt,
 		return -1;
 	}
 
+	/* The year has to fit an int, but tm_year counts from 1900. */
 	time_t t = (time_t)sec;
-	if ((local ? localtime_r(&t, tm_r) : gmtime_r(&t, tm_r)) == NULL)
-		i_panic("%s() failed: %m", local ? "localtime_r" : "gmtime_r");
+	if ((intmax_t)t != sec ||
+	    (local ? localtime_r(&t, tm_r) : gmtime_r(&t, tm_r)) == NULL ||
+	    tm_r->tm_year > INT_MAX - 1900) {
+		*error_r = t_strdup_printf("Timestamp '%s' out of range",
+					   str_c(state->transfer));
+		return -1;
+	}
 	*zone_offset_r = local ? utc_offset(tm_r, t) : INT_MAX;
 	return 0;
 }

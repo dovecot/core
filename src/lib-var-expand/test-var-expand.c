@@ -1609,6 +1609,8 @@ static void test_var_expand_timestamp(void)
 		{ .key = "ms", .value = "1700000000500" },
 		{ .key = "ns", .value = "1749379200123456789" },
 		{ .key = "word", .value = "hello" },
+		{ .key = "huge", .value = "99999999999999999" },
+		{ .key = "neghuge", .value = "-99999999999999999" },
 		VAR_EXPAND_TABLE_END
 	};
 
@@ -1686,6 +1688,18 @@ static void test_var_expand_timestamp(void)
 		  .out = "Unsupported timezone 'mars' for 'date'", .ret = -1 },
 		{ .in = "%{date('%H')}", .out = "date: No value to format as date",
 		  .ret = -1 },
+		{ .in = "%{huge | date('%Y')}",
+		  .out = "date: Timestamp '99999999999999999' out of range",
+		  .ret = -1 },
+		{ .in = "%{huge | date('%Y', 'local')}",
+		  .out = "date: Timestamp '99999999999999999' out of range",
+		  .ret = -1 },
+		{ .in = "%{neghuge | date('%Y')}",
+		  .out = "date: Timestamp '-99999999999999999' out of range",
+		  .ret = -1 },
+		{ .in = "%{neghuge | date('%Y', 'local')}",
+		  .out = "date: Timestamp '-99999999999999999' out of range",
+		  .ret = -1 },
 		/* chaining with other filters */
 		{ .in = "%{ts | date('%Y') | upper}", .out = "2025", .ret = 0 },
 		/* ISO 8601 / RFC 3339 formatting (UTC -> 'Z') */
@@ -1696,6 +1710,8 @@ static void test_var_expand_timestamp(void)
 		  .ret = 0 },
 		{ .in = "%{epoch | iso8601}", .out = "1970-01-01T00:00:00Z",
 		  .ret = 0 },
+		{ .in = "%{literal('-1') | iso8601}",
+		  .out = "1969-12-31T23:59:59Z", .ret = 0 },
 		/* fractional seconds are ignored */
 		{ .in = "%{tsms | iso8601}", .out = "2023-11-14T22:13:20Z",
 		  .ret = 0 },
@@ -1704,6 +1720,27 @@ static void test_var_expand_timestamp(void)
 		  .out = "Unsupported timezone 'mars' for 'iso8601'", .ret = -1 },
 		{ .in = "%{iso8601}",
 		  .out = "iso8601: No value to format as ISO 8601", .ret = -1 },
+		{ .in = "%{huge | iso8601}",
+		  .out = "iso8601: Timestamp '99999999999999999' out of range",
+		  .ret = -1 },
+		{ .in = "%{huge | iso8601('local')}",
+		  .out = "iso8601: Timestamp '99999999999999999' out of range",
+		  .ret = -1 },
+		{ .in = "%{neghuge | iso8601}",
+		  .out = "iso8601: Timestamp '-99999999999999999' out of range",
+		  .ret = -1 },
+		{ .in = "%{neghuge | iso8601('local')}",
+		  .out = "iso8601: Timestamp '-99999999999999999' out of range",
+		  .ret = -1 },
+#if TIME_T_MAX_BITS > 32
+		/* the last second of the year INT_MAX */
+		{ .in = "%{literal('67767976233532799') | iso8601}",
+		  .out = "2147483647-12-31T23:59:59Z", .ret = 0 },
+#endif
+		/* the first second of the year INT_MAX + 1 */
+		{ .in = "%{literal('67767976233532800') | iso8601}",
+		  .out = "iso8601: Timestamp '67767976233532800' out of range",
+		  .ret = -1 },
 	};
 
 	const struct var_expand_params params = {
