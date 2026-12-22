@@ -801,7 +801,6 @@ static int fn_regexp(const struct var_expand_statement *stmt,
 	/* pattern and replacement */
 	const char *pat = NULL;
 	const char *rep = NULL;
-	const char *error;
 	struct var_expand_parameter_iter_context *ctx =
 		var_expand_parameter_iter_init(stmt);
 	while (var_expand_parameter_iter_more(ctx)) {
@@ -812,7 +811,7 @@ static int fn_regexp(const struct var_expand_statement *stmt,
 			ERROR_UNSUPPORTED_KEY(key);
 		const char *value;
 		if (var_expand_parameter_string_or_var(state, par, &value,
-						       &error) < 0)
+						       error_r) < 0)
 			return -1;
 		switch (var_expand_parameter_idx(par)) {
 		case 0:

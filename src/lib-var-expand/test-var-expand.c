@@ -246,8 +246,10 @@ static void test_var_expand_builtin_filters(void) {
 		{ .in = "%{truncate(3)}", .out = "truncate: No value to truncate", .ret = -1 },
 		/* ldap dn */
 		{ .in = "cn=%{first},ou=%{domain | ldap_dn}", .out = "cn=hello,ou=test,dc=dovecot,dc=org", .ret = 0 },
-#ifdef HAVE_LIBPCRE
 		/* regexp */
+		{ .in = "%{user | regexp(nonexistent, 'y')}", .out = "regexp: Unknown variable 'nonexistent'", .ret = -1 },
+		{ .in = "%{user | regexp('x', nonexistent)}", .out = "regexp: Unknown variable 'nonexistent'", .ret = -1 },
+#ifdef HAVE_LIBPCRE
 		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '$2 $1')}", .out = "world hello" },
 		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '\\\\2 \\\\1')}", .out = "world hello" },
 		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '\\\\')}", .out = "\\" },
