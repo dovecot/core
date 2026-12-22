@@ -245,7 +245,9 @@ static void push_function(VAR_EXPAND_PARSER_STYPE *state, const char *func)
 
 static void push_new_program(VAR_EXPAND_PARSER_STYPE *pstate)
 {
-	if (pstate->p != NULL) {
+	/* %{} leaves the first program empty. Reuse it, because the exported
+	   variables are attached to the first program. */
+	if (pstate->p != NULL && pstate->p->first != NULL) {
 		pstate->pp = pstate->p;
 		pstate->p = NULL;
 	}

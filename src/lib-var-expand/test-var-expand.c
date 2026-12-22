@@ -1598,6 +1598,26 @@ static void test_var_expand_export_import(void)
 			"\x02variable\x01\t\x01hash\x01\x01smd5\r\x01"
 			"rounds\x01i\x03\x01salt\x01sx\r\t\tvariable\x01\t"
 		},
+		/* empty expressions */
+		{ "%{}", "\x02\t" },
+		{ "%{}%{}", "\x02\t" },
+		{ "%{}%{variable}", "\x02variable\x01\t\tvariable\x01\t" },
+		{ "%{}%{}%{variable}", "\x02variable\x01\t\tvariable\x01\t" },
+		{ "%{|}%{variable}", "\x02variable\x01\t\tvariable\x01\t" },
+		{ "%{variable}%{}", "\x02variable\x01\t\tvariable\x01\t" },
+		{
+			"%{}%{variable}%{a}",
+			"\x02variable\x01\t\ta\x01variable\x01\t\x02""a\x01\t\t\t"
+		},
+		{
+			"%{variable}%{}%{a}",
+			"\x02variable\x01\t\ta\x01variable\x01\t\x02""a\x01\t\t\t"
+		},
+		{ "%{}literal", "\x01literal\r" },
+		{ "%{}one%{}two", "\x01onetwo\r" },
+		{ "%{}%%{variable}", "\x01%{variable}\r" },
+		{ "%{}literal%{variable}", "\x01literal\r\x02variable\x01\t\t\t" },
+		{ "literal%{}%{variable}", "\x01literal\r\x02variable\x01\t\t\t" },
 	};
 
 	string_t *dest = t_str_new(64);
@@ -1635,7 +1655,10 @@ static void test_var_expand_export_import(void)
 		if (var_expand_program_execute(result_b, prog, &params, &error) < 0)
 			i_error("var_expand_program_execute(b): %s", error);
 		test_assert_strcmp_idx(str_c(result_a), str_c(result_b), i);
-		test_assert_strcmp_idx(t_program_variables(prog), variables, i);
+		/* the variables aren't exported if the program begins with a
+		   literal */
+		if (t->export[0] != '\x01' || *variables == '\0')
+			test_assert_strcmp_idx(t_program_variables(prog), variables, i);
 		test_assert_strcmp_idx(var_expand_program_export(prog),
 				       t->export, i);
 		str_truncate(dest, 0);
