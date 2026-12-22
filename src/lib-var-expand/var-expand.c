@@ -293,6 +293,7 @@ var_expand_clone_table(pool_t pool, const struct var_expand_table *src)
 	for (size_t i = 0; i < size; i++) {
 		new[i].key = p_strdup(pool, src[i].key);
 		new[i].value = p_strdup(pool, src[i].value);
+		new[i].func = src[i].func;
 	}
 	return new;
 }
@@ -309,6 +310,7 @@ var_expand_merge_tables(pool_t pool, const struct var_expand_table *a,
 		struct var_expand_table *entry =
 			array_append_space(&table);
 		entry->value = p_strdup(pool, a[i].value);
+		entry->func = a[i].func;
 		entry->key = p_strdup(pool, a[i].key);
 	}
 	for (size_t i = 0; i < b_size; i++) {
@@ -318,11 +320,13 @@ var_expand_merge_tables(pool_t pool, const struct var_expand_table *a,
 						 var_expand_table_key_cmp);
 		if (entry != NULL) {
 			entry->value = p_strdup(pool, b[i].value);
+			entry->func = b[i].func;
 			continue;
 		}
 
 		entry = array_append_space(&table);
 		entry->value = p_strdup(pool, b[i].value);
+		entry->func = b[i].func;
 		entry->key = p_strdup(pool, b[i].key);
 	}
 	array_append_zero(&table);

@@ -1195,6 +1195,69 @@ static void test_var_expand_merge_tables(void)
 	test_end();
 }
 
+static void test_var_expand_copy_func(void)
+{
+	const struct var_expand_table a[] = {
+		{ .key = "second", .func = test_value },
+		{ .key = "func-to-value", .func = test_value },
+		{ .key = "value-to-func", .value = "a" },
+		{ .key = "func-to-func", .func = test_value },
+		VAR_EXPAND_TABLE_END
+	};
+	const struct var_expand_table b[] = {
+		{ .key = "func-to-value", .value = "b" },
+		{ .key = "value-to-func", .func = test_value2 },
+		{ .key = "func-to-func", .func = test_value2 },
+		{ .key = "fourth", .func = test_value2 },
+		VAR_EXPAND_TABLE_END
+	};
+	static const struct {
+		const char *key;
+		const char *value;
+		value_provider_func_t *func;
+	} merged_tests[] = {
+		{ "second", NULL, test_value },
+		{ "func-to-value", "b", NULL },
+		{ "value-to-func", NULL, test_value2 },
+		{ "func-to-func", NULL, test_value2 },
+		{ "fourth", NULL, test_value2 },
+	};
+	const struct var_expand_provider providers[] = {
+		VAR_EXPAND_TABLE_END
+	};
+	const struct var_expand_test clone_tests[] = {
+		{ .in = "%{second}", .out = "world", .ret = 0 },
+		{ .in = "%{value-to-func}", .out = "a", .ret = 0 },
+	};
+
+	test_begin("var_expand(copied table functions)");
+
+	struct var_expand_table *merged =
+		var_expand_merge_tables(pool_datastack_create(), a, b);
+	test_assert(var_expand_table_size(merged) == N_ELEMENTS(merged_tests));
+	for (unsigned int i = 0; i < N_ELEMENTS(merged_tests); i++) {
+		const struct var_expand_table *entry =
+			var_expand_table_get(merged, merged_tests[i].key);
+		if (entry == NULL) {
+			test_assert_idx(entry != NULL, i);
+			continue;
+		}
+		test_assert_strcmp_idx(entry->value, merged_tests[i].value, i);
+		test_assert_idx(entry->func == merged_tests[i].func, i);
+	}
+
+	const struct var_expand_params params = {
+		.table = a,
+		.providers = providers,
+		.context = "test",
+	};
+	run_var_expand_tests(var_expand_clone_params(pool_datastack_create(),
+						     &params),
+			     clone_tests, N_ELEMENTS(clone_tests));
+
+	test_end();
+}
+
 static void test_var_expand_variables(void)
 {
 	test_begin("var_expand(variables)");
@@ -2000,6 +2063,7 @@ int main(int argc, char *const argv[])
 		test_var_expand_escape,
 		test_var_expand_value_func,
 		test_var_expand_value_func_arr,
+		test_var_expand_copy_func,
 		test_var_expand_variables,
 		test_var_expand_has_filter,
 		test_var_expand_parameter_sorted,
