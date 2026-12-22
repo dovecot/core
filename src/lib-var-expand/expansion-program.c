@@ -301,22 +301,26 @@ static void export_number(string_t *dest, intmax_t number)
 
 	/* Store sign with 0x80, so we can differentiate
 	   from fast path. */
+	uintmax_t value;
 	if (number < 0) {
 		str_append_c(dest, 0x80 | '-');
-		number = -number;
-	} else
+		/* -INTMAX_MIN would overflow */
+		value = (uintmax_t)-(number + 1) + 1;
+	} else {
 		str_append_c(dest, 0x80 | '+');
+		value = number;
+	}
 
 	/* Store the number in 7 byte chunks
 	   so we can use the 8th bit for indicating
 	   whether the number continues. */
-	while (number > 0) {
-		if (number > 0x7f)
+	while (value > 0) {
+		if (value > 0x7f)
 			b = 0x80;
 		else
 			b = 0x0;
-		b |= number & 0x7f;
-		number >>= 7;
+		b |= value & 0x7f;
+		value >>= 7;
 		str_append_c(dest, b);
 	}
 }
@@ -570,7 +574,7 @@ static int extract_number(const char *data, size_t size, intmax_t *value_r,
 	}
 
 	const unsigned char *ptr = (const unsigned char*)data;
-	bool negative;
+	bool negative, finished = FALSE;
 	size_t len = 1;
 
 	if ((*ptr & 0x80) == 0) {
@@ -606,14 +610,22 @@ static int extract_number(const char *data, size_t size, intmax_t *value_r,
 		len++;
 		value |= ((*(ptr) & 0x7fLL) << shift);
 		/* if high byte is set, the number continues */
-		if ((*ptr & 0x80) == 0)
+		if ((*ptr & 0x80) == 0) {
+			finished = TRUE;
 			break;
+		}
 		shift += 7;
 		ptr++;
 		size--;
 	}
 
-	if (size > 0 && (*ptr & 0x80) != 0) {
+	if (!finished) {
+		/* INTMAX_MIN is the only number that needs a 10th byte */
+		if (negative && len == 10 && value == 0 &&
+		    size > 0 && *ptr == 1) {
+			*value_r = INTMAX_MIN;
+			return len + 1;
+		}
 		*error_r = "Unfinished number";
 		return -1;
 	}

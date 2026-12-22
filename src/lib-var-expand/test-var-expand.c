@@ -1535,6 +1535,18 @@ static void test_var_expand_export_import(void)
 			"\x02variable\x01\t\x01""calculate\x01\x01i\x01\x01\x01i"
 			"\xab\x7f\t\tvariable\x01\t"
 		},
+		{
+			"%{literal(9223372036854775807)}",
+			"\x02literal\x01\x01i\xab\xff\xff\xff\xff\xff\xff\xff\xff\x7f\t\t\t"
+		},
+		{
+			"%{literal(-9223372036854775807)}",
+			"\x02literal\x01\x01i\xad\xff\xff\xff\xff\xff\xff\xff\xff\x7f\t\t\t"
+		},
+		{
+			"%{literal(-9223372036854775808)}",
+			"\x02literal\x01\x01i\xad\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01\t\t\t"
+		},
 	};
 
 	string_t *dest = t_str_new(64);
@@ -1564,8 +1576,10 @@ static void test_var_expand_export_import(void)
 		const char *variables = t_program_variables(prog);
 		var_expand_program_free(&prog);
 		test_assert_strcmp_idx(str_c(dest), t->export, i);
-		if (var_expand_program_import(str_c(dest), &prog, &error) < 0)
-			i_error("var_expand_program_import(): %s", error);
+		if (var_expand_program_import(str_c(dest), &prog, &error) < 0) {
+			test_assert_failed_idx(error, __FILE__, __LINE__, i);
+			continue;
+		}
 		if (var_expand_program_execute(result_b, prog, &params, &error) < 0)
 			i_error("var_expand_program_execute(b): %s", error);
 		test_assert_strcmp_idx(str_c(result_a), str_c(result_b), i);
@@ -1618,6 +1632,31 @@ static void test_var_expand_export_import(void)
 		{ "\x02literal\x01\x01i\xab\xf0\t", "Missing parameter end" },
 		{
 			"\x02literal\x01\x01i\xab\xf0\xf0\xf0\xf0\xf0\xf0\xf0\xf0\xf0\xf0",
+			"Unfinished number"
+		},
+		/* only INTMAX_MIN can have more than 9 bytes */
+		{
+			"\x02literal\x01\x01i\xab\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01\t\t\t",
+			"Unfinished number"
+		},
+		{
+			"\x02literal\x01\x01i\xad\x81\x80\x80\x80\x80\x80\x80\x80\x80\x01\t\t\t",
+			"Unfinished number"
+		},
+		{
+			"\x02literal\x01\x01i\xad\x80\x80\x80\x80\x80\x80\x80\x80\x80\x02\t\t\t",
+			"Unfinished number"
+		},
+		{
+			"\x02literal\x01\x01i\xad\x80\x80\x80\x80\x80\x80\x80\x80\x80\x81\x01\t\t\t",
+			"Unfinished number"
+		},
+		{
+			"\x02literal\x01\x01i\xab\x80\x80\x80\x80\x80\x80\x80\x80\x80\t\t\t",
+			"Unfinished number"
+		},
+		{
+			"\x02literal\x01\x01i\xad\x80\x80\x80\x80\x80\x80\x80\x80\x80",
 			"Unfinished number"
 		},
 		{ "\x02literal\x01\x01stext\r", "Missing parameter end" },
