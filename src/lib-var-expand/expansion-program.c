@@ -406,13 +406,35 @@ const char *var_expand_program_export(const struct var_expand_program *program)
 	return str_c(dest);
 }
 
+/* Returns TRUE if the statement is what the parser creates for an infix
+   calculation, e.g. "+ 1" or "+ variable". */
+static bool
+var_expand_statement_is_infix(const struct var_expand_statement *stmt)
+{
+	if (strcmp(stmt->function, "calculate") != 0)
+		return FALSE;
+
+	const struct var_expand_parameter *oper = stmt->params;
+	if (oper == NULL || oper->key != NULL ||
+	    oper->value_type != VAR_EXPAND_PARAMETER_VALUE_TYPE_INT ||
+	    oper->value.num < 0 ||
+	    oper->value.num >= VAR_EXPAND_STATEMENT_OPER_COUNT)
+		return FALSE;
+
+	const struct var_expand_parameter *right = oper->next;
+	return right != NULL && right->key == NULL && right->next == NULL &&
+		right->value_type != VAR_EXPAND_PARAMETER_VALUE_TYPE_STRING;
+}
+
 static void
 var_expand_program_to_string_calculate(const struct var_expand_statement *stmt,
 				       string_t *dest)
 {
-	if (str_len(dest) > 0)
-		str_append_c(dest, ' ');
-	switch (stmt->params->value.num) {
+	enum var_expand_statement_operator oper = stmt->params->value.num;
+	const struct var_expand_parameter *right = stmt->params->next;
+
+	str_append_c(dest, ' ');
+	switch (oper) {
 	case VAR_EXPAND_STATEMENT_OPER_PLUS:
 		str_append_c(dest, '+');
 		break;
@@ -429,11 +451,13 @@ var_expand_program_to_string_calculate(const struct var_expand_statement *stmt,
 		str_append_c(dest, '%');
 		break;
 	case VAR_EXPAND_STATEMENT_OPER_COUNT:
-	default:
 		i_unreached();
 	}
 	str_append_c(dest, ' ');
-	str_printfa(dest, "%jd", stmt->params->next->value.num);
+	if (right->value_type == VAR_EXPAND_PARAMETER_VALUE_TYPE_VARIABLE)
+		str_append(dest, right->value.str);
+	else
+		str_printfa(dest, "%jd", right->value.num);
 }
 
 void
@@ -448,12 +472,19 @@ var_expand_program_to_string_append_one(string_t *dest,
 	}
 	str_append(dest, "%{");
 	const struct var_expand_statement *stmt = program->first;
+	bool infix = FALSE;
 	while (stmt != NULL) {
 		bool braces = FALSE;
-		if (strcmp(stmt->function, "calculate") == 0) {
+		/* The syntax allows a single infix calculation, and only after
+		   a function or a variable. */
+		infix = stmt != program->first && !infix &&
+			var_expand_statement_is_infix(stmt);
+		if (infix) {
 			var_expand_program_to_string_calculate(stmt, dest);
 			goto next;
 		}
+		if (stmt != program->first)
+			str_append(dest, " | ");
 		str_append(dest, stmt->function);
 		const struct var_expand_parameter *param = stmt->params;
 		if (param != NULL) {
@@ -488,8 +519,6 @@ var_expand_program_to_string_append_one(string_t *dest,
 		if (braces)
 			str_append_c(dest, ')');
 next:		stmt = stmt->next;
-		if (stmt != NULL && strcmp(stmt->function, "calculate") != 0)
-			str_append(dest, " | ");
 	}
 	str_append_c(dest, '}');
 }

@@ -2055,6 +2055,71 @@ static void test_var_expand_timestamp(void)
 	test_end();
 }
 
+static void test_var_expand_calculate_to_string(void)
+{
+	static const struct {
+		const char *prog;
+		const char *str;
+	} tests[] = {
+		{ "%{a + 1}", "%{a + 1}" },
+		{ "%{a - -1}", "%{a - -1}" },
+		{ "%{a * -9223372036854775808}", "%{a * -9223372036854775808}" },
+		{ "%{a + b}", "%{a + b}" },
+		{ "%{a % env:b | upper}", "%{a % env:b | upper}" },
+		{ "%{a | upper / 2 | hex(4)}", "%{a | upper / 2 | hex(4)}" },
+		{ "%{a | calculate(0, 1)}", "%{a + 1}" },
+		{ "%{a | calculate(4, b)}", "%{a % b}" },
+		/* only one infix calculation is allowed after a function */
+		{ "%{a + 1 | calculate(1, 2)}", "%{a + 1 | calculate(1, 2)}" },
+		{ "%{a + 1 | calculate(1, 2) * 3}", "%{a + 1 | calculate(1, 2) * 3}" },
+		{ "%{a | calculate(9, 1) * 3}", "%{a | calculate(9, 1) * 3}" },
+		/* there must be something before the infix operator */
+		{ "%{calculate(0, 1)}", "%{calculate(0, 1)}" },
+		{ "%{calculate(0, 1) + 2}", "%{calculate(0, 1) + 2}" },
+		{ "%{calculate(0, 1) | upper}", "%{calculate(0, 1) | upper}" },
+		{ "%{calculate}", "%{calculate}" },
+		/* invalid parameters */
+		{ "%{a | calculate}", "%{a | calculate}" },
+		{ "%{a | calculate | upper}", "%{a | calculate | upper}" },
+		{ "%{a | calculate(0)}", "%{a | calculate(0)}" },
+		{ "%{a | calculate(5, 1)}", "%{a | calculate(5, 1)}" },
+		{ "%{a | calculate(-1, 1)}", "%{a | calculate(-1, 1)}" },
+		{ "%{a | calculate(4294967296, 1)}", "%{a | calculate(4294967296, 1)}" },
+		{ "%{a | calculate(b, 1)}", "%{a | calculate(b, 1)}" },
+		{ "%{a | calculate('0', 1)}", "%{a | calculate('0', 1)}" },
+		{ "%{a | calculate(0, '1')}", "%{a | calculate(0, '1')}" },
+		{ "%{a | calculate(0, 1, 2)}", "%{a | calculate(0, 1, 2)}" },
+		{ "%{a | calculate(0, x=1)}", "%{a | calculate(0, x=1)}" },
+		{ "%{a | calculate(x=0, y=1)}", "%{a | calculate(x=0, y=1)}" },
+	};
+
+	test_begin("var_expand(calculate to string)");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		struct var_expand_program *prog, *prog2;
+		const char *error;
+
+		if (var_expand_program_create(tests[i].prog, &prog, &error) < 0) {
+			test_assert_failed_idx(error, __FILE__, __LINE__, i);
+			continue;
+		}
+		const char *str = var_expand_program_to_string(prog);
+		test_assert_strcmp_idx(str, tests[i].str, i);
+
+		/* the string has to give an identical program */
+		if (var_expand_program_create(str, &prog2, &error) < 0)
+			test_assert_failed_idx(error, __FILE__, __LINE__, i);
+		else {
+			test_assert_strcmp_idx(var_expand_program_export(prog2),
+					       var_expand_program_export(prog), i);
+			test_assert_strcmp_idx(var_expand_program_to_string(prog2),
+					       str, i);
+			var_expand_program_free(&prog2);
+		}
+		var_expand_program_free(&prog);
+	}
+	test_end();
+}
+
 static void test_var_expand_to_string(void)
 {
 	const char *const test_cases[] = {
@@ -2114,6 +2179,7 @@ int main(int argc, char *const argv[])
 		test_var_expand_split,
 		test_var_expand_pieces,
 		test_var_expand_to_string,
+		test_var_expand_calculate_to_string,
 		test_var_expand_bench,
 		NULL
 	};
