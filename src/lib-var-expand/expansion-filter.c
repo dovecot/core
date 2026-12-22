@@ -1341,6 +1341,33 @@ static int fn_from_epoch(const struct var_expand_statement *stmt,
 	return 0;
 }
 
+/* Convert the timestamp in the transfer to struct tm in the given timezone.
+   zone_offset_r is in minutes, or INT_MAX with UTC, which makes
+   iso8601_date_create_tm() use the 'Z' suffix. */
+static int transfer_to_tm(const struct var_expand_statement *stmt,
+			  const struct var_expand_state *state, const char *tz,
+			  struct tm *tm_r, int *zone_offset_r,
+			  const char **error_r)
+{
+	intmax_t sec;
+	unsigned int nsec;
+	if (parse_unixtime(str_c(state->transfer), &sec, &nsec, error_r) < 0)
+		return -1;
+
+	bool local = strcmp(tz, "local") == 0;
+	if (!local && strcmp(tz, "utc") != 0 && strcmp(tz, "gmt") != 0) {
+		*error_r = t_strdup_printf("Unsupported timezone '%s' for '%s'",
+					   tz, stmt->function);
+		return -1;
+	}
+
+	time_t t = (time_t)sec;
+	if ((local ? localtime_r(&t, tm_r) : gmtime_r(&t, tm_r)) == NULL)
+		i_panic("%s() failed: %m", local ? "localtime_r" : "gmtime_r");
+	*zone_offset_r = local ? utc_offset(tm_r, t) : INT_MAX;
+	return 0;
+}
+
 /* Pass the configured strftime format through, trusting it for
    -Wformat-nonliteral (the format comes from the configuration). The
    format_arg attribute only silences the warning when its checked argument
@@ -1389,24 +1416,10 @@ static int fn_date(const struct var_expand_statement *stmt,
 
 	ERROR_IF_NO_TRANSFER_TO("format as date");
 
-	intmax_t sec;
-	unsigned int nsec;
-	if (parse_unixtime(str_c(state->transfer), &sec, &nsec, error_r) < 0)
-		return -1;
-
-	time_t t = (time_t)sec;
 	struct tm tm;
-	if (strcmp(tz, "local") == 0) {
-		if (localtime_r(&t, &tm) == NULL)
-			i_panic("localtime_r() failed: %m");
-	} else if (strcmp(tz, "utc") == 0 || strcmp(tz, "gmt") == 0) {
-		if (gmtime_r(&t, &tm) == NULL)
-			i_panic("gmtime_r() failed: %m");
-	} else {
-		*error_r = t_strdup_printf("Unsupported timezone '%s' for 'date'",
-					   tz);
+	int zone_offset;
+	if (transfer_to_tm(stmt, state, tz, &tm, &zone_offset, error_r) < 0)
 		return -1;
-	}
 
 	var_expand_state_set_transfer(state,
 				      t_strftime(date_strftime_format("unused", format), &tm));
@@ -1437,28 +1450,10 @@ static int fn_iso8601(const struct var_expand_statement *stmt,
 
 	ERROR_IF_NO_TRANSFER_TO("format as ISO 8601");
 
-	intmax_t sec;
-	unsigned int nsec;
-	if (parse_unixtime(str_c(state->transfer), &sec, &nsec, error_r) < 0)
-		return -1;
-
-	time_t t = (time_t)sec;
 	struct tm tm;
 	int zone_offset;
-	if (strcmp(tz, "local") == 0) {
-		if (localtime_r(&t, &tm) == NULL)
-			i_panic("localtime_r() failed: %m");
-		zone_offset = utc_offset(&tm, t);
-	} else if (strcmp(tz, "utc") == 0 || strcmp(tz, "gmt") == 0) {
-		if (gmtime_r(&t, &tm) == NULL)
-			i_panic("gmtime_r() failed: %m");
-		/* INT_MAX makes iso8601_date_create_tm() use the 'Z' suffix */
-		zone_offset = INT_MAX;
-	} else {
-		*error_r = t_strdup_printf(
-			"Unsupported timezone '%s' for 'iso8601'", tz);
+	if (transfer_to_tm(stmt, state, tz, &tm, &zone_offset, error_r) < 0)
 		return -1;
-	}
 
 	var_expand_state_set_transfer(state,
 				      iso8601_date_create_tm(&tm, zone_offset));
