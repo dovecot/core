@@ -375,6 +375,19 @@ static void test_var_expand_math(void) {
 		  .out = "calculate: Modulo must be by positive integer",
 		  .ret = -1 },
 		{ .in = "%{third | sha256 % 0}", .out = "calculate: Binary modulo must be positive integer", .ret = -1 },
+		/* called by name */
+		{ .in = "%{first | calculate(0, 1)}", .out = "2", .ret = 0 },
+		{ .in = "%{port | calculate(4, 5)}", .out = "3", .ret = 0 },
+		{ .in = "%{first | calculate(0)}",
+		  .out = "calculate: Missing operand", .ret = -1 },
+		{ .in = "%{first | sha256 | calculate(4)}",
+		  .out = "calculate: Missing operand", .ret = -1 },
+		{ .in = "%{first | calculate(5, 1)}",
+		  .out = "calculate: Unknown operator 5", .ret = -1 },
+		{ .in = "%{first | calculate(-1, 1)}",
+		  .out = "calculate: Unknown operator -1", .ret = -1 },
+		{ .in = "%{first | calculate(4294967296, 1)}",
+		  .out = "calculate: Unknown operator 4294967296", .ret = -1 },
 		/* multiple programs, first fails */
 		{ .in = "%{failure} %{port}", .out = "Unknown variable 'failure'", .ret = -1 },
 		/* second fails */

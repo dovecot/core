@@ -124,7 +124,8 @@ static int fn_calculate(const struct var_expand_statement *stmt,
 
 	enum var_expand_statement_operator oper =
 		VAR_EXPAND_STATEMENT_OPER_COUNT;
-	intmax_t right;
+	intmax_t number, right = 0;
+	bool got_right = FALSE;
 
 	while (var_expand_parameter_iter_more(ctx)) {
 		const struct var_expand_parameter *par =
@@ -135,20 +136,32 @@ static int fn_calculate(const struct var_expand_statement *stmt,
 
 		switch (var_expand_parameter_idx(par)) {
 		case 0:
-			if (var_expand_parameter_number(par, FALSE, &right) < 0) {
+			if (var_expand_parameter_number(par, FALSE, &number) < 0) {
 				*error_r = "Missing operator";
 				return -1;
 			}
-			oper = right;
+			if (number < 0 ||
+			    number >= VAR_EXPAND_STATEMENT_OPER_COUNT) {
+				*error_r = t_strdup_printf(
+					"Unknown operator %jd", number);
+				return -1;
+			}
+			oper = number;
 			break;
 		case 1:
 			if (var_expand_parameter_number_or_var(state, par, &right,
 							       error_r) < 0)
 				return -1;
+			got_right = TRUE;
 			break;
 		default:
 			ERROR_TOO_MANY_UNNAMED_PARAMETERS;
 		}
+	}
+
+	if (!got_right) {
+		*error_r = "Missing operand";
+		return -1;
 	}
 
 	ERROR_IF_NO_TRANSFER_TO("calculate");
