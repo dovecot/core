@@ -217,6 +217,9 @@ static void test_var_expand_builtin_filters(void) {
 		{ .in = "%{uidvalidity | hex }", .out = "66f1ca17", .ret = 0 },
 		{ .in = "%{uidvalidity | hex(257) }", .out = "hex: Excessive padding", .ret = -1 },
 		{ .in = "%{uidvalidity | hex(-257) }", .out = "hex: Excessive padding", .ret = -1 },
+		{ .in = "%{literal('3132') | unhexlify | hex}", .out = "c", .ret = 0 },
+		{ .in = "%{literal('3132') | unhexlify | hex(4)}", .out = "000c", .ret = 0 },
+		{ .in = "%{literal('3132') | unhexlify | hex(-4)}", .out = "c000", .ret = 0 },
 		/* base64 */
 		{ .in = "%{first | base64}", .out = "aGVsbG8=", .ret = 0 },
 		{ .in = "%{first | base64 | unbase64 | text}", .out = "hello", .ret = 0 },

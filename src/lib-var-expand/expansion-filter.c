@@ -477,25 +477,26 @@ static int fn_hex(const struct var_expand_statement *stmt,
 		return -1;
 	}
 
-	str_truncate(state->transfer, 0);
-	str_printfa(state->transfer, "%jx", number);
-
 	if (width < -MAX_PADDING || width > MAX_PADDING) {
 		*error_r = "Excessive padding";
 		return -1;
 	}
 
+	string_t *result = t_str_new(32);
+	str_printfa(result, "%jx", number);
+
 	if (width < 0) {
 		width = -width;
-		while (str_len(state->transfer) < (size_t)width)
-			str_append_c(state->transfer, '0');
-		str_truncate(state->transfer, width);
+		while (str_len(result) < (size_t)width)
+			str_append_c(result, '0');
+		str_truncate(result, width);
 	} else if (width > 0) {
-		while (str_len(state->transfer) < (size_t)width)
-			str_insert(state->transfer, 0, "0");
-		str_delete(state->transfer, 0, str_len(state->transfer) - width);
+		while (str_len(result) < (size_t)width)
+			str_insert(result, 0, "0");
+		str_delete(result, 0, str_len(result) - width);
 	}
 
+	var_expand_state_set_transfer(state, str_c(result));
 	return 0;
 }
 
