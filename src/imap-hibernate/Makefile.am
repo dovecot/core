@@ -35,12 +35,21 @@ noinst_HEADERS = \
 	imap-master-connection.h
 
 test_programs = \
+	test-imap-client \
 	test-imap-client-input
 
 test_libs = \
 	../lib-imap/libimap.la \
 	../lib-test/libtest.la \
 	../lib/liblib.la
+
+test_imap_client_SOURCES = test-imap-client.c
+test_imap_client_LDADD = \
+	imap-client.o \
+	imap-client-input.o \
+	imap-master-connection.o \
+	$(imap_hibernate_LDADD)
+test_imap_client_DEPENDENCIES = $(pkglibexec_PROGRAMS) $(LIBDOVECOT_DEPS)
 
 test_imap_client_input_SOURCES = test-imap-client-input.c
 test_imap_client_input_LDADD = imap-client-input.o $(test_libs)

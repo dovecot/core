@@ -20,6 +20,21 @@ imap_hibernate = executable(
 )
 
 test(
+  'client',
+  executable(
+    'test-imap-client',
+    'test-imap-client.c',
+    objects: imap_hibernate.extract_objects(
+      'imap-client.c',
+      'imap-client-input.c',
+      'imap-master-connection.c',
+    ),
+    dependencies: [dep_test, dep_dovecot],
+  ),
+  suite: 'imap-hibernate',
+)
+
+test(
   'client-input',
   executable(
     'test-imap-client-input',

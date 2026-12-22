@@ -887,6 +887,10 @@ imap_client_var_expand_func_userdb(const char *data, const char **value_r,
 	const char *default_value = i_strchr_to_next(data, ':');
 	const char *value = NULL;
 
+	/* expand a missing field to an empty string, like the imap process */
+	if (default_value == NULL)
+		default_value = "";
+
 	for(;*fields != NULL; fields++) {
 		if (str_begins(*fields, field_name, &value))
 			break;
