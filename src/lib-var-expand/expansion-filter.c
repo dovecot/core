@@ -1159,6 +1159,7 @@ static int fn_safe(const struct var_expand_statement *stmt,
 		*error_r = "safe filter must be last in the filter chain";
 		return -1;
 	}
+	ERROR_IF_NO_TRANSFER_TO("mark as safe");
 	state->transfer_safe = TRUE;
 	return 0;
 }

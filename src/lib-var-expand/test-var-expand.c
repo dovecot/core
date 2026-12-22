@@ -862,6 +862,12 @@ static void test_var_expand_escape(void)
 		{ .in = "%{feisty}", "'\\' OR \\'1\\'=\\'1'", .ret = 0 },
 		{ .in = "%{clean|safe} and %{feisty}", "hello world and '\\' OR \\'1\\'=\\'1'", .ret = 0 },
 		{ .in = "%{clean|safe|upper}", .out = "safe filter must be last in the filter chain", .ret = -1 },
+		{ .in = "%{nonexistent | safe}", .out = "Unknown variable 'nonexistent'", .ret = -1 },
+		{ .in = "%{literal('x') | substr(10) | safe}", .out = "substr: Offset out of bounds", .ret = -1 },
+		{ .in = "%{literal('3132') | unhexlify | substr(10) | safe}", .out = "substr: Offset out of bounds", .ret = -1 },
+		{ .in = "%{safe}", .out = "safe: No value to mark as safe", .ret = -1 },
+		{ .in = "%{nonexistent | default('x') | safe}", .out = "x", .ret = 0 },
+		{ .in = "%{literal('') | safe}", .out = "", .ret = 0 },
 		/* escape filter */
 		{ .in = "%{clean | escape}", .out = "'\\'hello world\\''", .ret = 0 },
 		{ .in = "%{clean | escape | safe}", .out = "'hello world'", .ret = 0 },
