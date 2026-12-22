@@ -1599,6 +1599,11 @@ static void test_var_expand_timestamp(void)
 {
 	test_begin("var_expand(timestamp)");
 
+	/* expands to 72000 characters */
+	string_t *longfmt = t_str_new(6000);
+	for (unsigned int i = 0; i < 3000; i++)
+		str_append(longfmt, "%c");
+
 	const struct var_expand_table table[] = {
 		{ .key = "ts", .value = "1749379200" },
 		{ .key = "tsfrac", .value = "1749379200.123456789" },
@@ -1611,6 +1616,7 @@ static void test_var_expand_timestamp(void)
 		{ .key = "word", .value = "hello" },
 		{ .key = "huge", .value = "99999999999999999" },
 		{ .key = "neghuge", .value = "-99999999999999999" },
+		{ .key = "longfmt", .value = str_c(longfmt) },
 		VAR_EXPAND_TABLE_END
 	};
 
@@ -1681,7 +1687,11 @@ static void test_var_expand_timestamp(void)
 		/* from_epoch feeds date */
 		{ .in = "%{ms | from_epoch('ms') | date('%Y-%m-%d %H:%M:%S')}",
 		  .out = "2023-11-14 22:13:20", .ret = 0 },
+		/* empty result */
+		{ .in = "%{ts | date('')}", .out = "", .ret = 0 },
 		/* date errors */
+		{ .in = "%{ts | date(longfmt)}",
+		  .out = "date: Formatted date is too long", .ret = -1 },
 		{ .in = "%{ts | date}", .out = "date: Missing date format",
 		  .ret = -1 },
 		{ .in = "%{ts | date('%H', 'mars')}",

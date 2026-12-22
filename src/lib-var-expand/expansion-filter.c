@@ -1374,11 +1374,11 @@ static int transfer_to_tm(const struct var_expand_statement *stmt,
 	return 0;
 }
 
-/* Pass the configured strftime format through, trusting it for
-   -Wformat-nonliteral (the format comes from the configuration). The
-   format_arg attribute only silences the warning when its checked argument
-   is a literal, so pass a literal as the checked argument and return the
-   real runtime format separately. */
+/* Pass the strftime format through without a -Wformat-nonliteral warning. It
+   comes from the configuration or from a variable. Any format is safe, because
+   strftime() has no variable arguments. The format_arg attribute only silences
+   the warning when its checked argument is a literal, so pass a literal as the
+   checked argument and return the real runtime format separately. */
 static const char *date_strftime_format(const char *dummy, const char *format)
 	ATTR_FORMAT_ARG(1);
 static const char *date_strftime_format(const char *dummy ATTR_UNUSED,
@@ -1427,8 +1427,13 @@ static int fn_date(const struct var_expand_statement *stmt,
 	if (transfer_to_tm(stmt, state, tz, &tm, &zone_offset, error_r) < 0)
 		return -1;
 
-	var_expand_state_set_transfer(state,
-				      t_strftime(date_strftime_format("unused", format), &tm));
+	const char *result;
+	if (!t_try_strftime(date_strftime_format("unused", format), &tm,
+			    &result)) {
+		*error_r = "Formatted date is too long";
+		return -1;
+	}
+	var_expand_state_set_transfer(state, result);
 	return 0;
 }
 
