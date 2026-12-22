@@ -20,6 +20,7 @@
 #include <limits.h>
 
 #define MAX_PADDING 256
+#define MAX_HASH_ROUNDS INT_MAX
 
 ARRAY_DEFINE_TYPE(var_expand_filter, struct var_expand_filter);
 static ARRAY_TYPE(var_expand_filter) dyn_filters = ARRAY_INIT;
@@ -331,6 +332,12 @@ static int fn_hash_algo(const struct var_expand_statement *stmt, const char *alg
 			if (var_expand_parameter_number_or_var(state, par,
 							       &rounds, error_r) < 0)
 				return -1;
+			if (rounds < 1 || rounds > MAX_HASH_ROUNDS) {
+				*error_r = t_strdup_printf(
+					"rounds must be positive integer, at most %d",
+					MAX_HASH_ROUNDS);
+				return -1;
+			}
 		} else if (strcmp(key, "salt") == 0) {
 			if (var_expand_parameter_string_or_var(state, par,
 							       &salt, error_r) < 0)
