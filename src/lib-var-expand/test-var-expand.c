@@ -189,6 +189,9 @@ static void test_var_expand_builtin_filters(void) {
 		{ .in = "%{first | concat(' ',second)}", .out = "hello world", .ret = 0 },
 		{ .in = "%{concat(first,' ',second)}", .out = "hello world", .ret = 0 },
 		{ .in = "%{concat}", .out = "Missing parameters", .ret = -1 },
+		/* concat after a failed filter on binary input */
+		{ .in = "%{literal('3132') | unhexlify | substr(10) | concat('x')}",
+		  .out = "x", .ret = 0 },
 		/* hash */
 		{ .in = "%{first | sha1}", .out = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", .ret = 0 },
 		{ .in = "%{first | sha1(rounds=1000)}", .out = "c0ddea212ee1af8d6401947d29c8bfab31f8ad93", .ret = 0 },
@@ -339,6 +342,8 @@ static void test_var_expand_math(void) {
 		{ .in = "%{nan - 1}", .out = "Input is not a number", .ret = -1 },
 		{ .in = "%{literal('31') | unhexlify | text * 5}", .out = "5", .ret = 0 },
 		{ .in = "%{literal('31') | unhex * 5}", .out = "245", .ret = 0 },
+		/* binary input, text result */
+		{ .in = "%{literal('3132') | unhexlify + 1}", .out = "13", .ret = 0 },
 		{ .in = "%{port % 5}", .out = "3", .ret = 0 },
 		{ .in = "%{port / 0}",
 		  .out = "calculate: Division must be by positive integer",
