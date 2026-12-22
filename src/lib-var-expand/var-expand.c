@@ -392,6 +392,15 @@ void var_expand_state_set_transfer(struct var_expand_state *state, const char *v
 	state->transfer_binary = FALSE;
 }
 
+bool var_expand_state_get_transfer_str(const struct var_expand_state *state,
+				       const char **str_r)
+{
+	if (memchr(state->transfer->data, '\0', state->transfer->used) != NULL)
+		return FALSE;
+	*str_r = str_c(state->transfer);
+	return TRUE;
+}
+
 void var_expand_state_unset_transfer(struct var_expand_state *state)
 {
 	str_truncate(state->transfer, 0);

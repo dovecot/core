@@ -195,6 +195,7 @@ static int fn_calculate(const struct var_expand_statement *stmt,
 	}
 
 	ERROR_IF_NO_TRANSFER_TO("calculate");
+	const char *str;
 	intmax_t value;
 
 	/* special case for the society of config file prettification:
@@ -218,7 +219,8 @@ static int fn_calculate(const struct var_expand_statement *stmt,
 	}
 
 	/* transfer must be number */
-	if (str_to_intmax(str_c(state->transfer), &value) < 0) {
+	if (!var_expand_state_get_transfer_str(state, &str) ||
+	    str_to_intmax(str, &value) < 0) {
 		*error_r = "Input is not a number";
 		return -1;
 	}
@@ -520,7 +522,9 @@ static int fn_hex(const struct var_expand_statement *stmt,
 
 	ERROR_IF_NO_TRANSFER_TO("hex");
 
-	if (str_to_uintmax(str_c(state->transfer), &number) < 0) {
+	const char *str;
+	if (!var_expand_state_get_transfer_str(state, &str) ||
+	    str_to_uintmax(str, &number) < 0) {
 		*error_r = "Input is not a number";
 		return -1;
 	}
@@ -554,9 +558,11 @@ static int fn_unhex(const struct var_expand_statement *stmt,
 	ERROR_IF_ANY_PARAMETERS;
 	ERROR_IF_NO_TRANSFER_TO("unhex");
 
+	const char *str;
 	uintmax_t number;
 
-	if (str_to_uintmax_hex(str_c(state->transfer), &number) < 0) {
+	if (!var_expand_state_get_transfer_str(state, &str) ||
+	    str_to_uintmax_hex(str, &number) < 0) {
 		*error_r = "Input is not a hex number";
 		return -1;
 	}
@@ -1217,14 +1223,19 @@ static int fn_safe(const struct var_expand_statement *stmt,
 	return 0;
 }
 
-/* Parse a UNIX timestamp string into whole seconds and nanoseconds. The input
-   may be a plain integer ("1749379200") or have a fractional part
+/* Parse a UNIX timestamp in the transfer into whole seconds and nanoseconds.
+   The input may be a plain integer ("1749379200") or have a fractional part
    ("1749379200.123456789"). The fraction is padded or truncated to nanosecond
    precision. */
-static int parse_unixtime(const char *str, intmax_t *sec_r,
+static int parse_unixtime(const struct var_expand_state *state, intmax_t *sec_r,
 			  unsigned int *nsec_r, const char **error_r)
 {
-	const char *p;
+	const char *str, *p;
+
+	if (!var_expand_state_get_transfer_str(state, &str)) {
+		*error_r = "Invalid timestamp: Value contains binary data";
+		return -1;
+	}
 
 	if (str_parse_intmax(str, sec_r, &p) < 0) {
 		*error_r = t_strdup_printf("Invalid timestamp '%s'", str);
@@ -1298,7 +1309,7 @@ static int fn_epoch(const struct var_expand_statement *stmt,
 
 	intmax_t sec;
 	unsigned int nsec;
-	if (parse_unixtime(str_c(state->transfer), &sec, &nsec, error_r) < 0)
+	if (parse_unixtime(state, &sec, &nsec, error_r) < 0)
 		return -1;
 
 	intmax_t result, mul, add;
@@ -1357,10 +1368,15 @@ static int fn_from_epoch(const struct var_expand_statement *stmt,
 
 	ERROR_IF_NO_TRANSFER_TO("convert from epoch");
 
+	const char *str;
+	if (!var_expand_state_get_transfer_str(state, &str)) {
+		*error_r = "Invalid timestamp: Value contains binary data";
+		return -1;
+	}
+
 	intmax_t value;
-	if (str_to_intmax(str_c(state->transfer), &value) < 0) {
-		*error_r = t_strdup_printf("Invalid timestamp '%s'",
-					   str_c(state->transfer));
+	if (str_to_intmax(str, &value) < 0) {
+		*error_r = t_strdup_printf("Invalid timestamp '%s'", str);
 		return -1;
 	}
 
@@ -1399,7 +1415,7 @@ static int transfer_to_tm(const struct var_expand_statement *stmt,
 {
 	intmax_t sec;
 	unsigned int nsec;
-	if (parse_unixtime(str_c(state->transfer), &sec, &nsec, error_r) < 0)
+	if (parse_unixtime(state, &sec, &nsec, error_r) < 0)
 		return -1;
 
 	bool local = strcmp(tz, "local") == 0;

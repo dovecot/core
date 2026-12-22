@@ -460,6 +460,54 @@ static void test_var_expand_math(void) {
 	test_end();
 }
 
+/* The bytes 31 00 32, which must not be read as the number 1 */
+#define NUL_NUMBER "literal('310032') | unhexlify"
+static void test_var_expand_number_nul(void)
+{
+	const struct var_expand_test tests[] = {
+		{ .in = "%{"NUL_NUMBER" + 1}",
+		  .out = "calculate: Input is not a number", .ret = -1 },
+		{ .in = "%{literal('3100') | unhexlify + 1}",
+		  .out = "calculate: Input is not a number", .ret = -1 },
+		{ .in = "%{"NUL_NUMBER" | hex}",
+		  .out = "hex: Input is not a number", .ret = -1 },
+		{ .in = "%{"NUL_NUMBER" | unhex}",
+		  .out = "unhex: Input is not a hex number", .ret = -1 },
+		{ .in = "%{"NUL_NUMBER" | if('==', 1, 'yes', 'no')}",
+		  .out = "if: Input is not a number", .ret = -1 },
+		{ .in = "%{"NUL_NUMBER" | switch('==', 1, 'yes', 'no')}",
+		  .out = "switch: Input is not a number", .ret = -1 },
+		{ .in = "%{"NUL_NUMBER" | epoch}",
+		  .out = "epoch: Invalid timestamp: Value contains binary data",
+		  .ret = -1 },
+		{ .in = "%{"NUL_NUMBER" | from_epoch}",
+		  .out = "from_epoch: Invalid timestamp: Value contains binary data",
+		  .ret = -1 },
+		{ .in = "%{"NUL_NUMBER" | date('%Y')}",
+		  .out = "date: Invalid timestamp: Value contains binary data",
+		  .ret = -1 },
+		{ .in = "%{"NUL_NUMBER" | iso8601}",
+		  .out = "iso8601: Invalid timestamp: Value contains binary data",
+		  .ret = -1 },
+		/* binary modulo uses all of the bytes */
+		{ .in = "%{"NUL_NUMBER" % 256}", .out = "50", .ret = 0 },
+		/* binary input without NULs can still be a number */
+		{ .in = "%{literal('3132') | unhexlify | unhex}",
+		  .out = "18", .ret = 0 },
+		{ .in = "%{literal('3132') | unhexlify | if('==', 12, 'yes', 'no')}",
+		  .out = "yes", .ret = 0 },
+		{ .in = "%{literal('3132') | unhexlify | epoch('ms')}",
+		  .out = "12000", .ret = 0 },
+	};
+	const struct var_expand_params params = {
+		.table = NULL,
+	};
+
+	test_begin("var_expand(number with NUL)");
+	run_var_expand_tests(&params, tests, N_ELEMENTS(tests));
+	test_end();
+}
+
 static void test_var_expand_if(void)
 {
 	test_begin("var_expand(if)");
@@ -1897,6 +1945,7 @@ int main(int argc, char *const argv[])
 		test_var_expand_merge_tables,
 		test_var_expand_builtin_filters,
 		test_var_expand_math,
+		test_var_expand_number_nul,
 		test_var_expand_if,
 		test_var_expand_switch,
 		test_var_expand_providers,

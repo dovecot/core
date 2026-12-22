@@ -31,6 +31,11 @@ bool var_expand_execute_stmt(struct var_expand_state *state,
 			 bool first, const char **error_r);
 int var_expand_find_filter(const char *name, var_expand_filter_func_t **fn_r);
 
+/* Get the transfer as a string, for parsing a number from it. Returns FALSE if
+   it contains NULs, because the string would be only the beginning of it. */
+bool var_expand_state_get_transfer_str(const struct var_expand_state *state,
+				       const char **str_r);
+
 int expansion_filter_if(const struct var_expand_statement *stmt, struct var_expand_state *state,
 			const char **error_r);
 int expansion_filter_switch(const struct var_expand_statement *stmt,

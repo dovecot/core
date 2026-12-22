@@ -189,7 +189,9 @@ var_expand_parameter_from_state(struct var_expand_state *state, bool number,
 	par->idx = -1;
 	if (number) {
 		par->value_type = VAR_EXPAND_PARAMETER_VALUE_TYPE_INT;
-		if (str_to_intmax(str_c(state->transfer), &par->value.num) < 0)
+		const char *str;
+		if (!var_expand_state_get_transfer_str(state, &str) ||
+		    str_to_intmax(str, &par->value.num) < 0)
 			return -1;
 	} else {
 		par->value_type = VAR_EXPAND_PARAMETER_VALUE_TYPE_STRING;
