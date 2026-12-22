@@ -241,7 +241,8 @@ static inline void var_expand_table_copy(struct var_expand_table *table,
      The number is expressed in 7-bit bytes and 8th bit indicates the
      presence of next byte. The number is in little-endian ordering.
    <list-of-variables>: <variable-name> \x01 <variable-name> \x01 ..
-     Note that last variable has no \x01 at the end.
+     Note that also the last variable has \x01 at the end. It's optional when
+     importing.
 */
 
 const char *var_expand_program_export(const struct var_expand_program *program);

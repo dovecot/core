@@ -1396,6 +1396,15 @@ static void test_var_expand_generate(void)
 	test_end();
 }
 
+static const char *
+t_program_variables(const struct var_expand_program *prog)
+{
+	const char *const *variables = var_expand_program_variables(prog);
+
+	/* an imported program has no list at all, if it was empty */
+	return variables == NULL ? "" : t_strarray_join(variables, " ");
+}
+
 static void test_var_expand_export_import(void)
 {
 	test_begin("var_expand(export/import)");
@@ -1478,9 +1487,10 @@ static void test_var_expand_export_import(void)
 		str_truncate(result_a, 0);
 		str_truncate(result_b, 0);
 
-		/* We test two things, that we can export & import the program
-		   and that the result of the imported program matches the
-		   original program. */
+		/* We test that we can export & import the program, that the
+		   result and the variables of the imported program match the
+		   original program, and that exporting it again gives the
+		   same output. */
 		if (var_expand_program_create(t->prog_in, &prog, &error) <0)
 			i_error("var_expand_program_create(): %s", error);
 		if (var_expand_program_execute(result_a, prog, &params, &error) < 0)
@@ -1488,6 +1498,7 @@ static void test_var_expand_export_import(void)
 		var_expand_program_dump(prog, dest);
 		str_truncate(dest, 0);
 		var_expand_program_export_append(dest, prog);
+		const char *variables = t_program_variables(prog);
 		var_expand_program_free(&prog);
 		test_assert_strcmp_idx(str_c(dest), t->export, i);
 		if (var_expand_program_import(str_c(dest), &prog, &error) < 0)
@@ -1495,8 +1506,38 @@ static void test_var_expand_export_import(void)
 		if (var_expand_program_execute(result_b, prog, &params, &error) < 0)
 			i_error("var_expand_program_execute(b): %s", error);
 		test_assert_strcmp_idx(str_c(result_a), str_c(result_b), i);
+		test_assert_strcmp_idx(t_program_variables(prog), variables, i);
+		test_assert_strcmp_idx(var_expand_program_export(prog),
+				       t->export, i);
 		str_truncate(dest, 0);
 		var_expand_program_dump(prog, dest);
+		var_expand_program_free(&prog);
+	}
+
+	/* the separator after the last variable is optional */
+	static const struct {
+		const char *input;
+		const char *variables;
+		const char *export;
+	} variable_tests[] = {
+		{ "\x02""a\x01\t\ta\t", "a", "\x02""a\x01\t\ta\x01\t" },
+		{ "\x02""a\x01\t\ta\x01\t", "a", "\x02""a\x01\t\ta\x01\t" },
+		{ "\x02""a\x01\t\ta\x01""b\t", "a b", "\x02""a\x01\t\ta\x01""b\x01\t" },
+		{ "\x02""a\x01\t\t\t", "", "\x02""a\x01\t\t\t" },
+	};
+	for (size_t i = 0; i < N_ELEMENTS(variable_tests); i++) {
+		struct var_expand_program *prog;
+		const char *error;
+
+		if (var_expand_program_import(variable_tests[i].input,
+					      &prog, &error) < 0) {
+			test_assert_failed_idx(error, __FILE__, __LINE__, i);
+			continue;
+		}
+		test_assert_strcmp_idx(t_program_variables(prog),
+				       variable_tests[i].variables, i);
+		test_assert_strcmp_idx(var_expand_program_export(prog),
+				       variable_tests[i].export, i);
 		var_expand_program_free(&prog);
 	}
 

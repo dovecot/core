@@ -813,6 +813,10 @@ static int var_expand_program_import_one(const char **_data, size_t *_size,
 				return -1;
 			}
 			size_t len = ptr - data;
+			/* the last variable is followed by a separator, which
+			   p_strsplit() would return as an extra "" */
+			if (ptr[-1] == '\1')
+				ptr--;
 			/* ensure data is properly terminated, since
 			   p_strsplit() expects a NUL terminated string. */
 			const char *variables = t_strdup_until(data, ptr);
