@@ -1258,6 +1258,47 @@ static void test_var_expand_copy_func(void)
 	test_end();
 }
 
+static void test_var_expand_clone_params_null(void)
+{
+	const struct var_expand_table table[] = {
+		{ .key = "first", .value = "hello" },
+		VAR_EXPAND_TABLE_END
+	};
+	const struct var_expand_provider providers[] = {
+		{ .key = "test", .func = test_value },
+		VAR_EXPAND_TABLE_END
+	};
+	const struct {
+		struct var_expand_params params;
+		const char *in;
+		const char *out;
+	} tests[] = {
+		{ { .table = NULL, .providers = NULL },
+		  "%{literal('x')}", "x" },
+		{ { .table = NULL, .providers = providers, .context = "test" },
+		  "%{test:second}", "world" },
+		{ { .table = table, .providers = NULL },
+		  "%{first}", "hello" },
+	};
+
+	test_begin("var_expand_clone_params(NULL table or providers)");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		const struct var_expand_params *params =
+			var_expand_clone_params(pool_datastack_create(),
+						&tests[i].params);
+		const char *result = NULL, *error = NULL;
+
+		test_assert_idx((params->table == NULL) ==
+				(tests[i].params.table == NULL), i);
+		test_assert_idx((params->providers == NULL) ==
+				(tests[i].params.providers == NULL), i);
+		test_assert_idx(t_var_expand(tests[i].in, params,
+					     &result, &error) == 0, i);
+		test_assert_strcmp_idx(result, tests[i].out, i);
+	}
+	test_end();
+}
+
 static void test_var_expand_variables(void)
 {
 	test_begin("var_expand(variables)");
@@ -2168,6 +2209,7 @@ int main(int argc, char *const argv[])
 		test_var_expand_value_func,
 		test_var_expand_value_func_arr,
 		test_var_expand_copy_func,
+		test_var_expand_clone_params_null,
 		test_var_expand_variables,
 		test_var_expand_has_filter,
 		test_var_expand_parameter_sorted,

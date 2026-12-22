@@ -286,6 +286,9 @@ static int var_expand_table_key_cmp(const char *key,
 static struct var_expand_table *
 var_expand_clone_table(pool_t pool, const struct var_expand_table *src)
 {
+	if (src == NULL)
+		return NULL;
+
 	size_t size = var_expand_table_size(src);
 	struct var_expand_table *new =
 		p_new(pool, struct var_expand_table, size + 1);
@@ -337,6 +340,9 @@ static struct var_expand_provider *
 var_expand_clone_providers(pool_t pool, const struct var_expand_provider *src)
 {
 	size_t size = 0;
+
+	if (src == NULL)
+		return NULL;
 
 	while (src[size].key != NULL)
 		size++;
