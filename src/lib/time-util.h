@@ -108,6 +108,12 @@ time_t time_to_local_day_start(time_t t);
 const char *t_strftime(const char *fmt, const struct tm *tm) ATTR_STRFTIME(1);
 const char *t_strflocaltime(const char *fmt, time_t t) ATTR_STRFTIME(1);
 const char *t_strfgmtime(const char *fmt, time_t t) ATTR_STRFTIME(1);
+/* Same as t_strftime(), but an empty result is also fine, and return FALSE
+   instead of panicking if the result is 64 kB or longer, regardless of the
+   format length. Use this when the format comes from a variable or the
+   configuration. */
+bool t_try_strftime(const char *fmt, const struct tm *tm, const char **result_r)
+	ATTR_STRFTIME(1) ATTR_WARN_UNUSED_RESULT;
 
 /* Parse string as <unix timestamp>[.<usecs>] into timeval. <usecs> must not
    have higher precision time, i.e. a maximum of 6 digits is allowed. Note that

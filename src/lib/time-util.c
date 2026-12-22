@@ -5,7 +5,7 @@
 
 #include <time.h>
 
-#define STRFTIME_MAX_BUFSIZE (1024*64)
+#define STRFTIME_MAX_BUFSIZE (1024*64 + 1)
 
 void i_gettimeofday(struct timeval *tv_r)
 {
@@ -100,34 +100,60 @@ time_t time_to_local_day_start(time_t t)
 	return new_start_time;
 }
 
-static const char *strftime_real(const char *fmt, const struct tm *tm)
+static bool
+strftime_real(const char *fmt, const struct tm *tm, const char **result_r)
 {
-	size_t bufsize = strlen(fmt) + 32;
+	size_t bufsize = I_MIN(strlen(fmt) + 32, STRFTIME_MAX_BUFSIZE);
 	char *buf = t_buffer_get(bufsize);
 	size_t ret;
 
 	while ((ret = strftime(buf, bufsize, fmt, tm)) == 0) {
-		bufsize *= 2;
-		i_assert(bufsize <= STRFTIME_MAX_BUFSIZE);
+		if (bufsize == STRFTIME_MAX_BUFSIZE)
+			return FALSE;
+		bufsize = I_MIN(bufsize * 2, STRFTIME_MAX_BUFSIZE);
 		buf = t_buffer_get(bufsize);
 	}
 	t_buffer_alloc(ret + 1);
-	return buf;
+	*result_r = buf;
+	return TRUE;
+}
+
+static const char *strftime_or_panic(const char *fmt, const struct tm *tm)
+{
+	const char *result;
+
+	if (!strftime_real(fmt, tm, &result))
+		i_panic("strftime() result is empty or too long");
+	return result;
+}
+
+bool t_try_strftime(const char *fmt, const struct tm *tm, const char **result_r)
+{
+	/* strftime() returns 0 for both a too small buffer and an empty
+	   result. The result is empty if fmt is empty, but it could be empty
+	   also if fmt has only conversions that expand to nothing, e.g. %p in
+	   some locales. That likely can't happen currently, because we use
+	   the C locale. A leading space makes sure the result is never
+	   empty. */
+	if (!strftime_real(t_strconcat(" ", fmt, NULL), tm, result_r))
+		return FALSE;
+	*result_r += 1;
+	return TRUE;
 }
 
 const char *t_strftime(const char *fmt, const struct tm *tm)
 {
-	return strftime_real(fmt, tm);
+	return strftime_or_panic(fmt, tm);
 }
 
 const char *t_strflocaltime(const char *fmt, time_t t)
 {
-	return strftime_real(fmt, localtime(&t));
+	return strftime_or_panic(fmt, localtime(&t));
 }
 
 const char *t_strfgmtime(const char *fmt, time_t t)
 {
-	return strftime_real(fmt, gmtime(&t));
+	return strftime_or_panic(fmt, gmtime(&t));
 }
 
 int str_to_timeval(const char *str, struct timeval *tv_r)

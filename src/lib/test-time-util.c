@@ -1,6 +1,7 @@
 /* Copyright (c) Dovecot authors, see top-level COPYING file */
 
 #include "test-lib.h"
+#include "str.h"
 #include "time-util.h"
 
 #include <time.h>
@@ -334,6 +335,71 @@ static void test_strftime_fixed(void)
 	test_end();
 }
 
+/* Avoids -Wformat-zero-length and -Wformat-nonliteral */
+static const char *
+runtime_format(const char *dummy, const char *format) ATTR_FORMAT_ARG(1);
+static const char *
+runtime_format(const char *dummy ATTR_UNUSED, const char *format)
+{
+	return format;
+}
+
+static void test_try_strftime_empty(void)
+{
+	test_begin("t_try_strftime empty result");
+
+	time_t ts = 1481222536;
+	const char *result = NULL;
+	test_assert(t_try_strftime(runtime_format("unused", ""), gmtime(&ts),
+				   &result));
+	test_assert_strcmp(result, "");
+
+	test_end();
+}
+
+static void test_strftime_long(void)
+{
+	static const struct {
+		const char *format, *output;
+		unsigned int count;
+		const char *suffix;
+		bool ret;
+	} tests[] = {
+		/* longer than the initial buffer */
+		{ "%Y", "2016", 100, "", TRUE },
+		/* 65535 and 65536 characters */
+		{ "%Y", "2016", 16383, "xxx", TRUE },
+		{ "%Y", "2016", 16384, "", FALSE },
+		{ "x", "x", 65535, "", TRUE },
+		{ "x", "x", 65536, "", FALSE },
+		/* only the format is longer than the maximum */
+		{ "%%", "%", 65535, "", TRUE },
+		{ "%%", "%", 65536, "", FALSE },
+	};
+	time_t ts = 1481222536;
+
+	test_begin("t_try_strftime long result");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) T_BEGIN {
+		string_t *format = t_str_new(1024);
+		string_t *output = t_str_new(1024);
+		const char *result = NULL;
+
+		for (unsigned int j = 0; j < tests[i].count; j++) {
+			str_append(format, tests[i].format);
+			str_append(output, tests[i].output);
+		}
+		str_append(format, tests[i].suffix);
+		str_append(output, tests[i].suffix);
+
+		bool ret = t_try_strftime(runtime_format("unused", str_c(format)),
+					  gmtime(&ts), &result);
+		test_assert_idx(ret == tests[i].ret, i);
+		if (ret)
+			test_assert_idx(strcmp(result, str_c(output)) == 0, i);
+	} T_END;
+	test_end();
+}
+
 static void test_micro_nanoseconds(void)
 {
 	uint64_t secs, usecs, nsecs;
@@ -486,6 +552,8 @@ void test_time_util(void)
 	test_time_to_local_day_start();
 	test_strftime_now();
 	test_strftime_fixed();
+	test_try_strftime_empty();
+	test_strftime_long();
 	test_micro_nanoseconds();
 	test_str_to_timeval();
 	test_timeval_from_usecs();
