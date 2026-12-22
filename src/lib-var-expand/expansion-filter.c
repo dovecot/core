@@ -1096,6 +1096,11 @@ static int fn_fill(const struct var_expand_statement *stmt, bool left,
 		return -1;
 	}
 
+	if (*filler == '\0') {
+		*error_r = "Empty filler";
+		return -1;
+	}
+
 	ERROR_IF_NO_TRANSFER_TO("fill");
 
 	/* do nothing if it's already long enough */

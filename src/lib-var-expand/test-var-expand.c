@@ -294,6 +294,12 @@ static void test_var_expand_builtin_filters(void) {
 		{ .in = "%{literal('1') | rfill(3)}", .out = "100", .ret = 0 },
 		{ .in = "%{literal('1') | lfill(3)}", .out = "001", .ret = 0 },
 		{ .in = "%{literal('1') | lfill(3, ' ')}", .out = "  1", .ret = 0 },
+		{ .in = "%{literal('1') | lfill(4, 'ab')}", .out = "abab1", .ret = 0 },
+		{ .in = "%{literal('1') | rfill(4, 'ab')}", .out = "1abab", .ret = 0 },
+		{ .in = "%{literal('1') | lfill(3, '')}", .out = "lfill: Empty filler", .ret = -1 },
+		{ .in = "%{literal('1') | rfill(3, '')}", .out = "rfill: Empty filler", .ret = -1 },
+		{ .in = "%{literal('1') | lfill(3, empty)}", .out = "lfill: Empty filler", .ret = -1 },
+		{ .in = "%{literal('123') | lfill(3, '')}", .out = "lfill: Empty filler", .ret = -1 },
 		/* %8Mu */
 		{ .in = "%{first | md5 | hexlify(8)}", .out = "5d41402a", .ret = 0 },
 		/* %N */
