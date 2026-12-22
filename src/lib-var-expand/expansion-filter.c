@@ -114,6 +114,36 @@ static int fn_literal(const struct var_expand_statement *stmt,
 	return 0;
 }
 
+static bool calculate_overflows(enum var_expand_statement_operator oper,
+				intmax_t left, intmax_t right)
+{
+	switch (oper) {
+	case VAR_EXPAND_STATEMENT_OPER_PLUS:
+		return right > 0 ? left > INTMAX_MAX - right :
+			left < INTMAX_MIN - right;
+	case VAR_EXPAND_STATEMENT_OPER_MINUS:
+		return right > 0 ? left < INTMAX_MIN + right :
+			left > INTMAX_MAX + right;
+	case VAR_EXPAND_STATEMENT_OPER_STAR:
+		if (left == 0 || right == 0)
+			return FALSE;
+		/* avoid INTMAX_MIN / -1, which overflows as well */
+		if (left > 0) {
+			return right > 0 ? left > INTMAX_MAX / right :
+				right < INTMAX_MIN / left;
+		}
+		return right > 0 ? left < INTMAX_MIN / right :
+			left < INTMAX_MAX / right;
+	case VAR_EXPAND_STATEMENT_OPER_SLASH:
+	case VAR_EXPAND_STATEMENT_OPER_MODULO:
+		/* only a positive right side is accepted */
+		return FALSE;
+	case VAR_EXPAND_STATEMENT_OPER_COUNT:
+		break;
+	}
+	i_unreached();
+}
+
 static int fn_calculate(const struct var_expand_statement *stmt,
 			struct var_expand_state *state, const char **error_r)
 {
@@ -190,6 +220,11 @@ static int fn_calculate(const struct var_expand_statement *stmt,
 	/* transfer must be number */
 	if (str_to_intmax(str_c(state->transfer), &value) < 0) {
 		*error_r = "Input is not a number";
+		return -1;
+	}
+
+	if (calculate_overflows(oper, value, right)) {
+		*error_r = "Result is out of range";
 		return -1;
 	}
 
