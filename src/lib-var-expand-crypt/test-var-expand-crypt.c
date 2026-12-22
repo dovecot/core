@@ -99,6 +99,17 @@ static void test_var_expand_crypt(void)
 			0
 		},
 		{
+			"%{literal('68656c6c6f2c20776f726c64')|unhexlify|"
+			"encrypt(algorithm='aes-128-cbc',iv=iv,key=key)}",
+			"98b3b40a48ca40f998b3b40a48ca40f9$46b58741763fe22598014be26331a082$",
+			0
+		},
+		{
+			"%{literal('666f6f')|unhexlify|encrypt(key='bar',salt='foo')}",
+			"s=foo,r=10000$929803f6a290ec6f015bf1a921aa352a$",
+			0
+		},
+		{
 			"%{salt-encrypted|decrypt(key='bar')}",
 			"foo",
 			0

@@ -275,16 +275,16 @@ var_expand_encrypt(const struct var_expand_statement *stmt,
 		if (ctx.raw)
 			var_expand_state_set_transfer_binary(state, dest->data, dest->used);
 		else {
-			state->transfer_set = TRUE;
-			str_truncate(state->transfer, 0);
+			string_t *result = t_str_new(dest->used * 2 + 64);
 			if (ctx.salt != NULL) {
-				str_printfa(state->transfer, "s=%s,r=%jd",
+				str_printfa(result, "s=%s,r=%jd",
 					    ctx.salt, ctx.rounds);
 			} else
-				binary_to_hex_append(state->transfer, ctx.iv->data, ctx.iv->used);
-			str_append_c(state->transfer, '$');
-			binary_to_hex_append(state->transfer, dest->data, dest->used);
-			str_append_c(state->transfer, '$');
+				binary_to_hex_append(result, ctx.iv->data, ctx.iv->used);
+			str_append_c(result, '$');
+			binary_to_hex_append(result, dest->data, dest->used);
+			str_append_c(result, '$');
+			var_expand_state_set_transfer(state, str_c(result));
 		}
 	}
 
