@@ -292,8 +292,10 @@ const char *iso8601_date_create_tm(struct tm *tm, int timezone_offset)
 					      timezone_offset % 60);
 	}
 
-	return t_strdup_printf("%04d-%02d-%02dT%02d:%02d:%02d%s",
-			tm->tm_year + 1900, tm->tm_mon+1, tm->tm_mday,
+	/* the field width of %04d would count the sign as well */
+	int year = tm->tm_year + 1900;
+	return t_strdup_printf("%s%04d-%02d-%02dT%02d:%02d:%02d%s",
+			year < 0 ? "-" : "", abs(year), tm->tm_mon+1, tm->tm_mday,
 			tm->tm_hour, tm->tm_min, tm->tm_sec, time_offset);
 }
 

@@ -140,8 +140,36 @@ static void test_iso8601_date_invalid(void)
 	} T_END;
 }
 
+static void test_iso8601_date_create_year(void)
+{
+	static const struct {
+		int year;
+		const char *date_out;
+	} tests[] = {
+		{ -10000, "-10000-02-03T04:05:06Z" },
+		{ -9999, "-9999-02-03T04:05:06Z" },
+		{ -1, "-0001-02-03T04:05:06Z" },
+		{ 0, "0000-02-03T04:05:06Z" },
+		{ 1, "0001-02-03T04:05:06Z" },
+		{ 9999, "9999-02-03T04:05:06Z" },
+		{ 10000, "10000-02-03T04:05:06Z" },
+	};
+
+	test_begin("iso8601 date create year");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		struct tm tm = {
+			.tm_year = tests[i].year - 1900, .tm_mon = 1,
+			.tm_mday = 3, .tm_hour = 4, .tm_min = 5, .tm_sec = 6,
+		};
+		test_assert_strcmp_idx(iso8601_date_create_tm(&tm, INT_MAX),
+				       tests[i].date_out, i);
+	}
+	test_end();
+}
+
 void test_iso8601_date(void)
 {
 	test_iso8601_date_valid();
 	test_iso8601_date_invalid();
+	test_iso8601_date_create_year();
 }
