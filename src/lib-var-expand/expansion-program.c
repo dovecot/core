@@ -721,6 +721,7 @@ static int var_expand_program_import_stmt(const char *data, size_t size,
 			if (ret < 0)
 				return -1;
 			ADVANCE_INPUT(ret);
+			param->idx = -1;
 			param->key = name;
 		}
 

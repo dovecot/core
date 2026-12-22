@@ -1588,6 +1588,16 @@ static void test_var_expand_export_import(void)
 			"%{literal(-9223372036854775808)}",
 			"\x02literal\x01\x01i\xad\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01\t\t\t"
 		},
+		{
+			"%{variable | truncate(bits=12)}",
+			"\x02variable\x01\t\x01truncate\x01""bits\x01i\x0d"
+			"\t\tvariable\x01\t"
+		},
+		{
+			"%{variable | hash('md5', salt='x', rounds=2)}",
+			"\x02variable\x01\t\x01hash\x01\x01smd5\r\x01"
+			"rounds\x01i\x03\x01salt\x01sx\r\t\tvariable\x01\t"
+		},
 	};
 
 	string_t *dest = t_str_new(64);
@@ -1604,14 +1614,15 @@ static void test_var_expand_export_import(void)
 		str_truncate(result_b, 0);
 
 		/* We test that we can export & import the program, that the
-		   result and the variables of the imported program match the
-		   original program, and that exporting it again gives the
-		   same output. */
+		   result, the variables and the dump of the imported program
+		   match the original program, and that exporting it again
+		   gives the same output. */
 		if (var_expand_program_create(t->prog_in, &prog, &error) <0)
 			i_error("var_expand_program_create(): %s", error);
 		if (var_expand_program_execute(result_a, prog, &params, &error) < 0)
 			i_error("var_expand_program_execute(a): %s", error);
 		var_expand_program_dump(prog, dest);
+		const char *dump = t_strdup(str_c(dest));
 		str_truncate(dest, 0);
 		var_expand_program_export_append(dest, prog);
 		const char *variables = t_program_variables(prog);
@@ -1629,6 +1640,50 @@ static void test_var_expand_export_import(void)
 				       t->export, i);
 		str_truncate(dest, 0);
 		var_expand_program_dump(prog, dest);
+		test_assert_strcmp_idx(str_c(dest), dump, i);
+		var_expand_program_free(&prog);
+	}
+
+	/* the imported program must fail the same way as the original */
+	static const struct {
+		const char *prog_in;
+		const char *error;
+	} exec_err_tests[] = {
+		{
+			"%{variable | truncate(foo=1)}",
+			"truncate: Unsupported key 'foo'"
+		},
+		{
+			"%{variable | truncate(3, foo=1)}",
+			"truncate: Unsupported key 'foo'"
+		},
+		{
+			"%{variable | hash(salt='md5')}",
+			"hash: No algorithm as first parameter"
+		},
+	};
+	for (size_t i = 0; i < N_ELEMENTS(exec_err_tests); i++) {
+		struct var_expand_program *prog, *imported;
+		const char *error;
+
+		if (var_expand_program_create(exec_err_tests[i].prog_in,
+					      &prog, &error) < 0) {
+			test_assert_failed_idx(error, __FILE__, __LINE__, i);
+			continue;
+		}
+		test_assert_idx(var_expand_program_execute(dest, prog, &params,
+							   &error) == -1, i);
+		test_assert_strcmp_idx(error, exec_err_tests[i].error, i);
+
+		if (var_expand_program_import(var_expand_program_export(prog),
+					      &imported, &error) < 0) {
+			test_assert_failed_idx(error, __FILE__, __LINE__, i);
+		} else {
+			test_assert_idx(var_expand_program_execute(dest,
+					imported, &params, &error) == -1, i);
+			test_assert_strcmp_idx(error, exec_err_tests[i].error, i);
+			var_expand_program_free(&imported);
+		}
 		var_expand_program_free(&prog);
 	}
 
