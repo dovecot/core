@@ -202,6 +202,104 @@ static void test_var_expand_crypt(void)
 	test_end();
 }
 
+static void test_var_expand_crypt_rounds(void)
+{
+	const struct var_expand_params params = {
+		.table = table,
+	};
+
+	const struct {
+		const char *input;
+		const char *output;
+		int expect_ret;
+	} test_cases[] = {
+		{
+			"%{user|encrypt(key='bar',salt='foo',rounds=1000)}",
+			"s=foo,r=1000$da793a4ae62eb1d415228b40c43b93a8$",
+			0
+		},
+		{
+			"%{user|encrypt(key='bar',salt='foo',rounds=1000001)}",
+			"encrypt: rounds must be positive integer, at most 1000000 to limit CPU usage",
+			-1
+		},
+		{
+			"%{user|encrypt(key='bar',salt='foo',rounds=4294967296)}",
+			"encrypt: rounds must be positive integer, at most 1000000 to limit CPU usage",
+			-1
+		},
+		{
+			"%{user|encrypt(key='bar',salt='foo',rounds=4294967297)}",
+			"encrypt: rounds must be positive integer, at most 1000000 to limit CPU usage",
+			-1
+		},
+		{
+			"%{literal('s=foo,r=1000$da793a4ae62eb1d415228b40c43b93a8$')|"
+			"decrypt(key='bar',rounds=1000001)}",
+			"decrypt: rounds must be positive integer, at most 1000000 to limit CPU usage",
+			-1
+		},
+		/* The maximum is accepted. These fail before deriving a
+		   key, which would be slow. */
+		{
+			"%{user|encrypt(salt='foo',rounds=1000000)}",
+			"encrypt: Encryption key missing",
+			-1
+		},
+		{
+			"%{literal('s=foo,r=1000$da793a4ae62eb1d415228b40c43b93a8$')|"
+			"decrypt(rounds=1000000)}",
+			"decrypt: Encryption key missing",
+			-1
+		},
+		{
+			"%{literal('s=foo,r=1000000$da793a4ae62eb1d415228b40c43b93a8$')|"
+			"decrypt(key='bar',algorithm='invalid')}",
+			"decrypt: Invalid cipher invalid",
+			-1
+		},
+		{
+			"%{literal('s=foo,r=1000$da793a4ae62eb1d415228b40c43b93a8$')|"
+			"decrypt(key='bar')}",
+			"foo",
+			0
+		},
+		{
+			"%{literal('s=foo,r=1000001$da793a4ae62eb1d415228b40c43b93a8$')|"
+			"decrypt(key='bar')}",
+			"decrypt: rounds must be positive integer, at most 1000000 to limit CPU usage",
+			-1
+		},
+		{
+			"%{literal('s=foo,r=4294967296$da793a4ae62eb1d415228b40c43b93a8$')|"
+			"decrypt(key='bar')}",
+			"decrypt: rounds must be positive integer, at most 1000000 to limit CPU usage",
+			-1
+		},
+		{
+			/* encrypted with a single round */
+			"%{literal('s=foo,r=4294967297$dd801b5b8d3ac8d02db2a76194fe53b7$')|"
+			"decrypt(key='bar')}",
+			"decrypt: rounds must be positive integer, at most 1000000 to limit CPU usage",
+			-1
+		},
+	};
+
+	test_begin("var_expand_crypt_rounds");
+
+	for (unsigned int i = 0; i < N_ELEMENTS(test_cases); i++) T_BEGIN {
+		const char *error = NULL;
+		string_t *dest = t_str_new(32);
+		int ret = var_expand(dest, test_cases[i].input, &params, &error);
+
+		test_assert_cmp_idx(ret, ==, test_cases[i].expect_ret, i);
+		test_assert_strcmp_idx(ret < 0 ? error : str_c(dest),
+				       test_cases[i].output, i);
+	} T_END;
+
+	test_end();
+}
+
 static void test_var_expand_crypt_random(void)
 {
 	test_begin("var_expand_crypt_random");
@@ -248,6 +346,7 @@ int main(void)
 	static void (*const test_functions[])(void) = {
 		test_var_expand_crypt_init,
 		test_var_expand_crypt,
+		test_var_expand_crypt_rounds,
 		test_var_expand_crypt_random,
 		test_var_expand_crypt_deinit,
 		NULL

@@ -9,6 +9,9 @@
 
 #define VAR_EXPAND_CRYPT_DEFAULT_ALGO "AES-256-CBC"
 #define VAR_EXPAND_CRYPT_DEFAULT_ROUNDS 10000
+/* The key is derived before anything in the encrypted value is verified. This
+   limits how long a value from outside can keep the process busy. */
+#define VAR_EXPAND_CRYPT_MAX_ROUNDS 1000000
 #define VAR_EXPAND_CRYPT_DEFAULT_HASH "sha256"
 #define VAR_EXPAND_CRYPT_DEFAULT_SALT_LEN 8
 
@@ -29,6 +32,17 @@ static bool var_expand_crypt_initialize(const char **error_r);
 extern void var_expand_crypt_init(struct module *module);
 extern void var_expand_crypt_deinit(void);
 
+static int check_rounds(intmax_t rounds, const char **error_r)
+{
+	if (rounds < 1 || rounds > VAR_EXPAND_CRYPT_MAX_ROUNDS) {
+		*error_r = t_strdup_printf(
+			"rounds must be positive integer, at most %d to limit CPU usage",
+			VAR_EXPAND_CRYPT_MAX_ROUNDS);
+		return -1;
+	}
+	return 0;
+}
+
 static int parse_parameters(struct var_expand_crypt_context *ctx,
 			    const char *const *parts, const char **error_r)
 {
@@ -43,11 +57,12 @@ static int parse_parameters(struct var_expand_crypt_context *ctx,
 			if (str_begins(*params, "s=", &ctx->salt)) {
 				/* got salt */
 			} else if (str_begins(*params, "r=", &value)) {
-				if (str_to_intmax(value, &ctx->rounds) < 0 ||
-				    ctx->rounds < 1) {
+				if (str_to_intmax(value, &ctx->rounds) < 0) {
 					*error_r = "Invalid input";
 					return -1;
 				}
+				if (check_rounds(ctx->rounds, error_r) < 0)
+					return -1;
 			} else {
 				*error_r = "Invalid input";
 				return -1;
@@ -183,12 +198,9 @@ static int var_expand_crypt_settings(struct var_expand_state *state,
 		} else if (strcmp(key, "rounds") == 0) {
 			if (var_expand_parameter_number_or_var(state, par,
 							       &ctx->rounds,
-							       error_r) < 0)
+							       error_r) < 0 ||
+			    check_rounds(ctx->rounds, error_r) < 0)
 				return -1;
-			if (ctx->rounds < 1) {
-				*error_r = "rounds must be positive integer";
-				return -1;
-			}
 		} else
 			ERROR_UNSUPPORTED_KEY(key);
 	}
