@@ -407,6 +407,8 @@ static bool kick_user_iter_more(struct anvil_cmd_kick *kick)
 {
 	struct connect_limit_iter_result result;
 
+	i_assert(kick->iter != NULL);
+
 	/* The kick may have been paused. Check the PID again, since the old
 	   result can be arbitrarily old. */
 	kick->checked_pid = 0;
