@@ -42,7 +42,6 @@ int var_expand_program_create(const char *str,
 		state.str = NULL;
 		state.pool =
 			pool_allocfree_create("var expand parser");
-		p_array_init(&state.variables, pool, 1);
 		state.input = str;
 		state.left = strlen(str);
 		var_expand_parser_lex_init_extra(&state, &state.scanner);
@@ -409,6 +408,28 @@ const char *var_expand_program_export(const struct var_expand_program *program)
 	return str_c(dest);
 }
 
+static bool
+var_expand_statement_is_infix_calculate(const struct var_expand_statement *stmt,
+					bool is_first)
+{
+	if (is_first || strcmp(stmt->function, "calculate") != 0)
+		return FALSE;
+
+	const struct var_expand_parameter *op = stmt->params;
+	if (op == NULL || op->key != NULL || op->idx != 0 ||
+	    op->value_type != VAR_EXPAND_PARAMETER_VALUE_TYPE_INT ||
+	    op->value.num < 0 || op->value.num >= VAR_EXPAND_STATEMENT_OPER_COUNT)
+		return FALSE;
+
+	const struct var_expand_parameter *rhs = op->next;
+	if (rhs == NULL || rhs->next != NULL ||
+	    rhs->key != NULL || rhs->idx != 1)
+		return FALSE;
+
+	return rhs->value_type == VAR_EXPAND_PARAMETER_VALUE_TYPE_INT ||
+	       rhs->value_type == VAR_EXPAND_PARAMETER_VALUE_TYPE_VARIABLE;
+}
+
 static void
 var_expand_program_to_string_calculate(const struct var_expand_statement *stmt,
 				       string_t *dest)
@@ -435,8 +456,12 @@ var_expand_program_to_string_calculate(const struct var_expand_statement *stmt,
 	default:
 		i_unreached();
 	}
+	const struct var_expand_parameter *rhs = stmt->params->next;
 	str_append_c(dest, ' ');
-	str_printfa(dest, "%jd", stmt->params->next->value.num);
+	if (rhs->value_type == VAR_EXPAND_PARAMETER_VALUE_TYPE_VARIABLE)
+		str_append(dest, rhs->value.str);
+	else
+		str_printfa(dest, "%jd", rhs->value.num);
 }
 
 void
@@ -453,7 +478,8 @@ var_expand_program_to_string_append_one(string_t *dest,
 	const struct var_expand_statement *stmt = program->first;
 	while (stmt != NULL) {
 		bool braces = FALSE;
-		if (strcmp(stmt->function, "calculate") == 0) {
+		if (var_expand_statement_is_infix_calculate(stmt,
+							    stmt == program->first)) {
 			var_expand_program_to_string_calculate(stmt, dest);
 			goto next;
 		}
@@ -491,7 +517,8 @@ var_expand_program_to_string_append_one(string_t *dest,
 		if (braces)
 			str_append_c(dest, ')');
 next:		stmt = stmt->next;
-		if (stmt != NULL && strcmp(stmt->function, "calculate") != 0)
+		if (stmt != NULL &&
+		    !var_expand_statement_is_infix_calculate(stmt, FALSE))
 			str_append(dest, " | ");
 	}
 	str_append_c(dest, '}');

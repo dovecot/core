@@ -1847,6 +1847,13 @@ static void test_var_expand_to_string(void)
 		"%{test | func(a=1, b='2', c=t)}",
 		"%{hello | sha256 % 4}",
 		"%{hello % 4}",
+		"%{a + b}",
+		"%{a | calculate}",
+		"%{a | calculate(0)}",
+		"%{a | calculate(99, 1)}",
+		"%{a | calculate(0, 'str')}",
+		"%{a | calculate(0, 1, 2)}",
+		"%{calculate(0, 1)}",
 	};
 	for (size_t i = 0; i < N_ELEMENTS(test_cases); i++)
 		test_assert_program_equal_idx(test_cases[i], i);
