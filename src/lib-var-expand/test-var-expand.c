@@ -199,6 +199,9 @@ static void test_var_expand_builtin_filters(void) {
 		{ .in = "%{hash(rounds=1000)}", .out = "hash: No algorithm as first parameter", .ret = -1 },
 		{ .in = "%{hash('md5',fail=1)}", .out = "hash: Unsupported key 'fail'", .ret = -1 },
 		{ .in = "%{md5(fail=1)}", .out = "md5: Unsupported key 'fail'", .ret = -1 },
+		{ .in = "%{first | sha256(rounds=0)}", .out = "sha256: Rounds out of bounds", .ret = -1 },
+		{ .in = "%{first | sha256(rounds=-1)}", .out = "sha256: Rounds out of bounds", .ret = -1 },
+		{ .in = "%{first | sha256(rounds=2147483648)}", .out = "sha256: Rounds out of bounds", .ret = -1 },
 		/* hexlify */
 		{ .in = "%{encoded | unhexlify | text}", .out = "hello", .ret = 0 },
 		{ .in = "%{encoded | unhexlify}", .out = "68656c6c6f", .ret = 0 },
@@ -228,6 +231,11 @@ static void test_var_expand_builtin_filters(void) {
 		/* weird syntax to avoid trigraph ignored */
 		{ .in = "%{literal('<<?""?""?>>') | base64(url=1)}", .out = "PDw_Pz8-Pg==", .ret = 0 },
 		{ .in = "%{literal('<<?""?""?>>') | base64(pad=0,url=1)}", .out = "PDw_Pz8-Pg", .ret = 0 },
+		{ .in = "%{first | base64(pad=0) | unbase64(pad=0) | text}", .out = "hello", .ret = 0 },
+		{ .in = "%{literal('aGVs bG8') | unbase64(pad=0) | text}", .out = "hello", .ret = 0 },
+		{ .in = "%{first | base64 | unbase64(pad=0) | text}", .out = "unbase64: Invalid base64 input", .ret = -1 },
+		{ .in = "%{first | base64(pad=0) | unbase64 | text}", .out = "unbase64: Invalid base64 input", .ret = -1 },
+		{ .in = "%{literal('!!!') | unbase64}", .out = "unbase64: Invalid base64 input", .ret = -1 },
 		/* truncate */
 		{ .in = "%{first | truncate(4)}", .out = "hell", .ret = 0 },
 		{ .in = "%{first | truncate(5)}", .out = "hello", .ret = 0 },
@@ -291,6 +299,10 @@ static void test_var_expand_builtin_filters(void) {
 		{ .in = "%{literal('1') | rfill(3)}", .out = "100", .ret = 0 },
 		{ .in = "%{literal('1') | lfill(3)}", .out = "001", .ret = 0 },
 		{ .in = "%{literal('1') | lfill(3, ' ')}", .out = "  1", .ret = 0 },
+		{ .in = "%{literal('12') | lfill(5, 'ab')}", .out = "abab12", .ret = 0 },
+		{ .in = "%{literal('12') | rfill(5, 'ab')}", .out = "12abab", .ret = 0 },
+		{ .in = "%{literal('1') | lfill(3, '')}", .out = "lfill: Filler cannot be empty", .ret = -1 },
+		{ .in = "%{literal('1') | rfill(3, '')}", .out = "rfill: Filler cannot be empty", .ret = -1 },
 		/* %8Mu */
 		{ .in = "%{first | md5 | hexlify(8)}", .out = "5d41402a", .ret = 0 },
 		/* %N */
@@ -362,6 +374,23 @@ static void test_var_expand_math(void) {
 		  .out = "calculate: Modulo must be by positive integer",
 		  .ret = -1 },
 		{ .in = "%{third | sha256 % 0}", .out = "calculate: Binary modulo must be positive integer", .ret = -1 },
+		/* calculate operator / operand / overflow checks */
+		{ .in = "%{first | calculate(0)}", .out = "calculate: Missing right-hand side", .ret = -1 },
+		{ .in = "%{first | calculate(-1, 1)}", .out = "calculate: Invalid operator", .ret = -1 },
+		{ .in = "%{first | calculate(99, 1)}", .out = "calculate: Invalid operator", .ret = -1 },
+		{ .in = "%{literal('9223372036854775807') + 1}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-9223372036854775808') + -1}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-9223372036854775808') - 1}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('9223372036854775807') - -1}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('0') - -9223372036854775808}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-1') - -9223372036854775808}", .out = "9223372036854775807", .ret = 0 },
+		{ .in = "%{literal('9223372036854775807') * 2}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('2') * -9223372036854775808}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-9223372036854775808') * 2}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-9223372036854775808') * -1}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-1') * -9223372036854775808}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-9223372036854775807') * -1}", .out = "9223372036854775807", .ret = 0 },
+		{ .in = "%{literal('-9223372036854775808') * 1}", .out = "-9223372036854775808", .ret = 0 },
 		/* multiple programs, first fails */
 		{ .in = "%{failure} %{port}", .out = "Unknown variable 'failure'", .ret = -1 },
 		/* second fails */

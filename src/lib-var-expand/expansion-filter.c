@@ -124,7 +124,8 @@ static int fn_calculate(const struct var_expand_statement *stmt,
 
 	enum var_expand_statement_operator oper =
 		VAR_EXPAND_STATEMENT_OPER_COUNT;
-	intmax_t right;
+	intmax_t right = 0;
+	bool got_oper = FALSE, got_right = FALSE;
 
 	while (var_expand_parameter_iter_more(ctx)) {
 		const struct var_expand_parameter *par =
@@ -134,21 +135,39 @@ static int fn_calculate(const struct var_expand_statement *stmt,
 			ERROR_UNSUPPORTED_KEY(key);
 
 		switch (var_expand_parameter_idx(par)) {
-		case 0:
-			if (var_expand_parameter_number(par, FALSE, &right) < 0) {
+		case 0: {
+			intmax_t oper_num;
+			if (var_expand_parameter_number(par, FALSE, &oper_num) < 0) {
 				*error_r = "Missing operator";
 				return -1;
 			}
-			oper = right;
+			if (oper_num < 0 ||
+			    oper_num >= VAR_EXPAND_STATEMENT_OPER_COUNT) {
+				*error_r = "Invalid operator";
+				return -1;
+			}
+			oper = (enum var_expand_statement_operator)oper_num;
+			got_oper = TRUE;
 			break;
+		}
 		case 1:
 			if (var_expand_parameter_number_or_var(state, par, &right,
 							       error_r) < 0)
 				return -1;
+			got_right = TRUE;
 			break;
 		default:
 			ERROR_TOO_MANY_UNNAMED_PARAMETERS;
 		}
+	}
+
+	if (!got_oper) {
+		*error_r = "Missing operator";
+		return -1;
+	}
+	if (!got_right) {
+		*error_r = "Missing right-hand side";
+		return -1;
 	}
 
 	ERROR_IF_NO_TRANSFER_TO("calculate");
@@ -182,12 +201,31 @@ static int fn_calculate(const struct var_expand_statement *stmt,
 
 	switch (oper) {
 	case VAR_EXPAND_STATEMENT_OPER_PLUS:
+		if ((right > 0 && value > INTMAX_MAX - right) ||
+		    (right < 0 && value < INTMAX_MIN - right)) {
+			*error_r = "Integer overflow";
+			return -1;
+		}
 		value += right;
 		break;
 	case VAR_EXPAND_STATEMENT_OPER_MINUS:
+		if ((right < 0 && value > INTMAX_MAX + right) ||
+		    (right > 0 && value < INTMAX_MIN + right)) {
+			*error_r = "Integer overflow";
+			return -1;
+		}
 		value -= right;
 		break;
 	case VAR_EXPAND_STATEMENT_OPER_STAR:
+		if ((value > 0 &&
+		     ((right > 0 && value > INTMAX_MAX / right) ||
+		      (right < 0 && right < INTMAX_MIN / value))) ||
+		    (value < 0 &&
+		     ((right > 0 && value < INTMAX_MIN / right) ||
+		      (right < 0 && value < INTMAX_MAX / right)))) {
+			*error_r = "Integer overflow";
+			return -1;
+		}
 		value *= right;
 		break;
 	case VAR_EXPAND_STATEMENT_OPER_SLASH:
@@ -271,16 +309,18 @@ static int fn_hash_algo(const struct var_expand_statement *stmt, const char *alg
 		const char *key = var_expand_parameter_key(par);
 		/* if called as hash(), allow algorithm as idx 0 */
 		if (key == NULL) {
-			if (!algo_from_param || var_expand_parameter_idx(par) > 0)
+			if (!algo_from_param || var_expand_parameter_idx(par) != 0)
 				ERROR_TOO_MANY_UNNAMED_PARAMETERS;
-			if (var_expand_parameter_idx(par) == 0)
-				continue;
+			continue;
 		}
-		i_assert(key != NULL);
 		if (strcmp(key, "rounds") == 0) {
 			if (var_expand_parameter_number_or_var(state, par,
 							       &rounds, error_r) < 0)
 				return -1;
+			if (rounds < 1 || rounds > INT_MAX) {
+				*error_r = "Rounds out of bounds";
+				return -1;
+			}
 		} else if (strcmp(key, "salt") == 0) {
 			if (var_expand_parameter_string_or_var(state, par,
 							       &salt, error_r) < 0)
@@ -294,7 +334,7 @@ static int fn_hash_algo(const struct var_expand_statement *stmt, const char *alg
 	buffer_t *input = t_buffer_create(state->transfer->used);
 	buffer_append(input, state->transfer->data, state->transfer->used);
 
-	for (int i = 0; i < rounds; i++) {
+	for (intmax_t i = 0; i < rounds; i++) {
 		unsigned char ctx[method->context_size];
 		unsigned char result[method->digest_size];
 
@@ -418,7 +458,7 @@ static int fn_unbase64(const struct var_expand_statement *stmt,
 							       &value, error_r) < 0)
 				return -1;
 			if (value == 0)
-				flags |= BASE64_ENCODE_FLAG_NO_PADDING;
+				flags |= BASE64_DECODE_FLAG_NO_PADDING;
 			else if (value == 1)
 				; /* do nothing */
 			else {
@@ -444,8 +484,12 @@ static int fn_unbase64(const struct var_expand_statement *stmt,
 	ERROR_IF_NO_TRANSFER_TO("unbase64");
 
 	buffer_t *result =
-		t_base64_scheme_decode(scheme, flags, state->transfer->data,
-				       state->transfer->used);
+		t_buffer_create(MAX_BASE64_DECODED_SIZE(state->transfer->used));
+	if (base64_scheme_decode(scheme, flags, state->transfer->data,
+				 state->transfer->used, result) < 0) {
+		*error_r = "Invalid base64 input";
+		return -1;
+	}
 	var_expand_state_set_transfer_binary(state, result->data, result->used);
 	return 0;
 }
@@ -1093,15 +1137,38 @@ static int fn_fill(const struct var_expand_statement *stmt, bool left,
 		*error_r = "Missing amount";
 		return -1;
 	}
+	if (*filler == '\0') {
+		*error_r = "Filler cannot be empty";
+		return -1;
+	}
 
 	ERROR_IF_NO_TRANSFER_TO("fill");
 
 	/* do nothing if it's already long enough */
-	while (str_len(state->transfer) < (size_t)amount) {
-		if (left)
-			str_insert(state->transfer, 0, filler);
-		else
-			str_append(state->transfer, filler);
+	size_t cur_len = str_len(state->transfer);
+	if (cur_len >= amount)
+		return 0;
+
+	size_t filler_len = strlen(filler);
+	size_t needed = amount - cur_len;
+	size_t reps = (needed - 1) / filler_len + 1;
+
+	if (reps > SIZE_MAX / filler_len ||
+	    cur_len > SIZE_MAX - reps * filler_len) {
+		*error_r = "Fill length out of bounds";
+		return -1;
+	}
+
+	if (left) {
+		string_t *tmp = t_str_new(cur_len + reps * filler_len);
+		for (size_t i = 0; i < reps; i++)
+			str_append_data(tmp, filler, filler_len);
+		str_append_data(tmp, state->transfer->data,
+				state->transfer->used);
+		var_expand_state_set_transfer_data(state, tmp->data, tmp->used);
+	} else {
+		for (size_t i = 0; i < reps; i++)
+			str_append_data(state->transfer, filler, filler_len);
 	}
 
 	return 0;
