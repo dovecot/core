@@ -16,6 +16,7 @@ extern void var_expand_parser_lex_init_extra(void*, void*);
 
 static const struct var_expand_params empty_params = {
 };
+static const char *const empty_variables[] = { NULL };
 
 int var_expand_program_create(const char *str,
 			      struct var_expand_program **program_r,
@@ -239,8 +240,10 @@ var_expand_program_variables(const struct var_expand_program *program)
 bool var_expand_program_has_variable(const struct var_expand_program *program,
 				     const char *variable, bool first_program_only)
 {
-	if (!first_program_only)
-		return str_array_find(var_expand_program_variables(program), variable);
+	if (!first_program_only) {
+		const char *const *vars = var_expand_program_variables(program);
+		return vars != NULL && str_array_find(vars, variable);
+	}
 
 	const struct var_expand_statement *stmt = program->first;
 	if (stmt == NULL)
@@ -291,6 +294,7 @@ void var_expand_program_free(struct var_expand_program **_program)
 static void export_number(string_t *dest, intmax_t number)
 {
 	unsigned char b;
+	uintmax_t uval;
 
 	/* fast path - store any non-negative number that's smaller than
 	   127 as number + 1, including 0. */
@@ -304,20 +308,22 @@ static void export_number(string_t *dest, intmax_t number)
 	   from fast path. */
 	if (number < 0) {
 		str_append_c(dest, 0x80 | '-');
-		number = -number;
-	} else
+		uval = -(uintmax_t)number;
+	} else {
 		str_append_c(dest, 0x80 | '+');
+		uval = (uintmax_t)number;
+	}
 
-	/* Store the number in 7 byte chunks
+	/* Store the number in 7-bit chunks
 	   so we can use the 8th bit for indicating
 	   whether the number continues. */
-	while (number > 0) {
-		if (number > 0x7f)
+	while (uval > 0) {
+		if (uval > 0x7f)
 			b = 0x80;
 		else
 			b = 0x0;
-		b |= number & 0x7f;
-		number >>= 7;
+		b |= uval & 0x7f;
+		uval >>= 7;
 		str_append_c(dest, b);
 	}
 }
@@ -519,8 +525,8 @@ const char *var_expand_program_to_string(const struct var_expand_program *progra
 
 /* Import code */
 
-static int extract_name(pool_t pool, const char *data, size_t size,
-			const char **value_r, const char **error_r)
+static ssize_t extract_name(pool_t pool, const char *data, size_t size,
+			    const char **value_r, const char **error_r)
 {
 	if (size == 0) {
 		*error_r = "Missing end of name";
@@ -532,17 +538,21 @@ static int extract_name(pool_t pool, const char *data, size_t size,
 		*error_r = "Missing end of name";
 		return -1;
 	}
-	size_t len = ptr - data;
+	size_t len = (size_t)(ptr - data);
+	if (len >= SSIZE_T_MAX) {
+		*error_r = "Name too long";
+		return -1;
+	}
 	if (len == 0) {
 		*value_r = NULL;
 		return 1;
 	}
 	*value_r = p_strdup_until(pool, data, ptr);
-	return len + 1;
+	return (ssize_t)(len + 1);
 }
 
-static int extract_value(pool_t pool, const char *data, size_t size,
-			 const char **value_r, const char **error_r)
+static ssize_t extract_value(pool_t pool, const char *data, size_t size,
+			     const char **value_r, const char **error_r)
 {
 	if (size == 0) {
 		*error_r = "Missing end of string";
@@ -554,16 +564,20 @@ static int extract_value(pool_t pool, const char *data, size_t size,
 		*error_r = "Missing end of string";
 		return -1;
 	}
-	size_t len = ptr - data;
+	size_t len = (size_t)(ptr - data);
+	if (len >= SSIZE_T_MAX) {
+		*error_r = "String too long";
+		return -1;
+	}
 	string_t *unescaped = str_new(pool, len);
 	str_append_tabunescaped(unescaped, data, len);
 	*value_r = str_c(unescaped);
 	/* make sure we end up in right place. */
-	return len + 1;
+	return (ssize_t)(len + 1);
 }
 
-static int extract_number(const char *data, size_t size, intmax_t *value_r,
-			  const char **error_r)
+static ssize_t extract_number(const char *data, size_t size, intmax_t *value_r,
+			      const char **error_r)
 {
 	if (size == 0) {
 		*error_r = "Too short number";
@@ -575,6 +589,10 @@ static int extract_number(const char *data, size_t size, intmax_t *value_r,
 	size_t len = 1;
 
 	if ((*ptr & 0x80) == 0) {
+		if (*ptr == 0) {
+			*error_r = "Unknown number";
+			return -1;
+		}
 		/* fast path for small positive number */
 		intmax_t number = *ptr;
 		*value_r = number - 1;
@@ -586,7 +604,7 @@ static int extract_number(const char *data, size_t size, intmax_t *value_r,
 		return -1;
 	}
 
-	const char sign = *ptr - 0x80;
+	const char sign = (char)(*ptr - 0x80);
 	if (sign == '+') {
 		negative = FALSE;
 	} else if (sign == '-') {
@@ -598,53 +616,77 @@ static int extract_number(const char *data, size_t size, intmax_t *value_r,
 	size--;
 	ptr++;
 
-	intmax_t value = 0;
-	intmax_t shift = 0;
-	size_t max_size = I_MIN(size, 9);
+	const size_t max_bytes = (sizeof(uintmax_t) * CHAR_BIT + 6) / 7;
+	uintmax_t value = 0;
+	unsigned int shift = 0;
+	size_t max_size = I_MIN(size, max_bytes);
+	bool finished = FALSE;
+	bool overflow = FALSE;
 
-	/* a number can be at most 9 bytes */
 	for (size_t i = 0; i < max_size; i++) {
+		unsigned char chunk = *ptr & 0x7f;
 		len++;
-		value |= ((*(ptr) & 0x7fLL) << shift);
-		/* if high byte is set, the number continues */
-		if ((*ptr & 0x80) == 0)
+		if (shift >= sizeof(uintmax_t) * CHAR_BIT ||
+		    (shift > 0 &&
+		     ((uintmax_t)chunk >> (sizeof(uintmax_t) * CHAR_BIT - shift)) != 0))
+			overflow = TRUE;
+		else
+			value |= (uintmax_t)chunk << shift;
+		/* if high bit is set, the number continues */
+		if ((*ptr & 0x80) == 0) {
+			finished = TRUE;
 			break;
+		}
 		shift += 7;
 		ptr++;
-		size--;
 	}
 
-	if (size > 0 && (*ptr & 0x80) != 0) {
+	if (!finished) {
 		*error_r = "Unfinished number";
 		return -1;
 	}
+	if (overflow) {
+		*error_r = "Number out of range";
+		return -1;
+	}
 
-	if (negative)
-		value = -value;
+	if (negative) {
+		if (value > (uintmax_t)INTMAX_MAX + 1) {
+			*error_r = "Number out of range";
+			return -1;
+		}
+		*value_r = (intmax_t)(0 - value);
+	} else {
+		if (value > (uintmax_t)INTMAX_MAX) {
+			*error_r = "Number out of range";
+			return -1;
+		}
+		*value_r = (intmax_t)value;
+	}
 
-	*value_r = value;
-
-	return len;
+	return (ssize_t)len;
 }
 
 #define ADVANCE_INPUT(count) \
-	if (unlikely(size < (size_t)count)) { \
-		*error_r = "Premature end of data"; \
-		return -1; \
-	}\
-	data = data + (count); \
-	size = size - (size_t)(count);
+	STMT_START { \
+		if (unlikely(size < (size_t)(count))) { \
+			*error_r = "Premature end of data"; \
+			return -1; \
+		} \
+		data = data + (count); \
+		size = size - (size_t)(count); \
+	} STMT_END
 
-static int var_expand_program_import_stmt(const char *data, size_t size,
-					  struct var_expand_program *program,
-					  const char **error_r)
+static ssize_t var_expand_program_import_stmt(const char *data, size_t size,
+					      struct var_expand_program *program,
+					      const char **error_r)
 {
 	const char *name;
 	const char *value;
 	size_t orig_size = size;
 
 	/* normal program, starts with filter name */
-	int ret = extract_name(program->pool, data, size, &name, error_r);
+	ssize_t ret = extract_name(program->pool, data, size, &name, error_r);
 	if (ret < 0)
 		return -1;
 	if (name == NULL) {
@@ -673,6 +715,10 @@ static int var_expand_program_import_stmt(const char *data, size_t size,
 			p_new(program->pool, struct var_expand_parameter, 1);
 		/* check if it's named parameter */
 		if (*data == '\1') {
+			if (idx == INT_MAX) {
+				*error_r = "Too many parameters";
+				return -1;
+			}
 			param->idx = ++idx;
 			ADVANCE_INPUT(1);
 		} else {
@@ -681,6 +727,7 @@ static int var_expand_program_import_stmt(const char *data, size_t size,
 			if (ret < 0)
 				return -1;
 			ADVANCE_INPUT(ret);
+			param->idx = -1;
 			param->key = name;
 		}
 
@@ -757,7 +804,12 @@ static int var_expand_program_import_stmt(const char *data, size_t size,
 
 	ADVANCE_INPUT(1);
 
-	return orig_size - size;
+	size_t consumed = orig_size - size;
+	if (consumed > SSIZE_T_MAX) {
+		*error_r = "Statement too long";
+		return -1;
+	}
+	return (ssize_t)consumed;
 }
 
 static int var_expand_program_import_one(const char **_data, size_t *_size,
@@ -767,7 +819,9 @@ static int var_expand_program_import_one(const char **_data, size_t *_size,
 	const char *data = *_data;
 	size_t size = *_size;
 	const char *value;
-	int ret;
+	ssize_t ret;
+
+	program->variables = empty_variables;
 
 	/* Only literal */
 	if (*data == '\1') {
@@ -793,7 +847,7 @@ static int var_expand_program_import_one(const char **_data, size_t *_size,
 	} else if (*data == '\2') {
 		ADVANCE_INPUT(1);
 		while (size > 0 && *data != '\t') {
-			int ret = var_expand_program_import_stmt(data, size, program, error_r);
+			ret = var_expand_program_import_stmt(data, size, program, error_r);
 			if (ret < 0)
 				return -1;
 			ADVANCE_INPUT(ret);
@@ -805,6 +859,10 @@ static int var_expand_program_import_one(const char **_data, size_t *_size,
 				return -1;
 			}
 			ADVANCE_INPUT(1);
+			if (size == 0 || *data == '\t') {
+				*error_r = "Premature end of data";
+				return -1;
+			}
 		}
 		/* And finally there should be variables */
 		if (size > 0 && *data != '\t') {
@@ -813,7 +871,7 @@ static int var_expand_program_import_one(const char **_data, size_t *_size,
 				*error_r = "Missing variables end";
 				return -1;
 			}
-			size_t len = ptr - data;
+			size_t len = (size_t)(ptr - data);
 			/* ensure data is properly terminated, since
 			   p_strsplit() expects a NUL terminated string. */
 			const char *variables = t_strdup_until(data, ptr);
@@ -857,7 +915,7 @@ int var_expand_program_import_sized(const char *data, size_t size,
 		T_BEGIN {
 			ret = var_expand_program_import_one(&data, &size,
 							    program, error_r);
-		} T_END;
+		} T_END_PASS_STR_IF(ret < 0, error_r);
 		if (ret < 0)
 			break;
 		if (first == NULL)

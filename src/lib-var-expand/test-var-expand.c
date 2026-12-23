@@ -1354,9 +1354,25 @@ static void test_var_expand_export_import(void)
 			"\x02variable\x01\t\x01""calculate\x01\x01i\x01\x01\x01i"
 			"\xab\x7f\t\tvariable\x01\t"
 		},
+#if INTMAX_MAX == 9223372036854775807LL
+		{
+			"%{literal(9223372036854775807)}",
+			"\x02literal\x01\x01i\xab\xff\xff\xff\xff\xff\xff\xff\xff\x7f\t\t\t"
+		},
+		{
+			"%{literal(-9223372036854775808)}",
+			"\x02literal\x01\x01i\xad\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01\t\t\t"
+		},
+#endif
+		{
+			"%{this | truncate(bits=8)}",
+			"\x02this\x01\t\x01truncate\x01""bits\x01i\x09\t\tthis\x01\t"
+		},
 	};
 
 	string_t *dest = t_str_new(64);
+	string_t *dump_a = t_str_new(64);
+	string_t *dump_b = t_str_new(64);
 
 	string_t *result_a = t_str_new(64);
 	string_t *result_b = t_str_new(64);
@@ -1366,6 +1382,8 @@ static void test_var_expand_export_import(void)
 		const struct test_case *t = &test_cases[i];
 		struct var_expand_program *prog;
 		str_truncate(dest, 0);
+		str_truncate(dump_a, 0);
+		str_truncate(dump_b, 0);
 		str_truncate(result_a, 0);
 		str_truncate(result_b, 0);
 
@@ -1376,19 +1394,48 @@ static void test_var_expand_export_import(void)
 			i_error("var_expand_program_create(): %s", error);
 		if (var_expand_program_execute(result_a, prog, &params, &error) < 0)
 			i_error("var_expand_program_execute(a): %s", error);
-		var_expand_program_dump(prog, dest);
-		str_truncate(dest, 0);
+		var_expand_program_dump(prog, dump_a);
 		var_expand_program_export_append(dest, prog);
 		var_expand_program_free(&prog);
 		test_assert_strcmp_idx(str_c(dest), t->export, i);
 		if (var_expand_program_import(str_c(dest), &prog, &error) < 0)
 			i_error("var_expand_program_import(): %s", error);
+		test_assert_idx(var_expand_program_variables(prog) != NULL, i);
+		(void)var_expand_program_has_variable(prog, "nonexistent", FALSE);
 		if (var_expand_program_execute(result_b, prog, &params, &error) < 0)
 			i_error("var_expand_program_execute(b): %s", error);
 		test_assert_strcmp_idx(str_c(result_a), str_c(result_b), i);
-		str_truncate(dest, 0);
-		var_expand_program_dump(prog, dest);
+		var_expand_program_dump(prog, dump_b);
+		test_assert_strcmp_idx(str_c(dump_a), str_c(dump_b), i);
 		var_expand_program_free(&prog);
+	}
+
+	/* Imported named parameters must keep idx == -1 so filters reject
+	   unknown named keys instead of treating them as positional arg 0. */
+	{
+		struct var_expand_program *prog = NULL;
+		const char *error = NULL;
+		test_assert(var_expand_program_create("%{this | truncate(bogus=2)}",
+						      &prog, &error) == 0);
+		const char *exported = var_expand_program_export(prog);
+		var_expand_program_free(&prog);
+		test_assert(var_expand_program_import(exported, &prog, &error) == 0);
+		str_truncate(result_a, 0);
+		test_assert(var_expand_program_execute(result_a, prog, &params,
+						       &error) == -1);
+		test_assert(strstr(error, "Unsupported key 'bogus'") != NULL);
+		var_expand_program_free(&prog);
+	}
+
+	/* NUL byte in fast-path number must be rejected. */
+	{
+		static const char nul_num[] = "\x02literal\x01\x01i\x00\t\t\t";
+		struct var_expand_program *prog = NULL;
+		const char *error = NULL;
+		test_assert(var_expand_program_import_sized(nul_num,
+							    sizeof(nul_num) - 1,
+							    &prog, &error) == -1);
+		test_assert_strcmp(error, "Unknown number");
 	}
 
 	const struct test_case_err {
@@ -1402,14 +1449,32 @@ static void test_var_expand_export_import(void)
 		{ "\x02literal\x01text\x01", "Premature end of data" },
 		{ "\x02literal\x01\x01stext\t", "Missing end of string" },
 		{ "\x02literal\x01\x01i\xa1", "Too short number" },
+		{ "\x02literal\x01\x01i\xab\x80", "Unfinished number" },
 		{ "\x02literal\x01\x01i\xab\xf0\t", "Missing parameter end" },
 		{
 			"\x02literal\x01\x01i\xab\xf0\xf0\xf0\xf0\xf0\xf0\xf0\xf0\xf0\xf0",
 			"Unfinished number"
 		},
+		{
+			"\x02literal\x01\x01i\xab\x80\x80\x80\x80\x80\x80\x80\x80\x80",
+			"Unfinished number"
+		},
+		{
+			"\x02literal\x01\x01i\xab\x80\x80\x80\x80\x80\x80\x80\x80\x80\t\t\t",
+			"Number out of range"
+		},
+		{
+			"\x02literal\x01\x01i\xab\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01\t\t\t",
+			"Number out of range"
+		},
+		{
+			"\x02literal\x01\x01i\xad\x81\x80\x80\x80\x80\x80\x80\x80\x80\x01\t\t\t",
+			"Number out of range"
+		},
 		{ "\x02literal\x01\x01stext\r", "Missing parameter end" },
 		{ "\x02literal\x01\x01stext\r\t", "Missing statement end" },
 		{ "\x02literal\x01\x01stext\r\t\t", "Premature end of data" },
+		{ "\x02""a\x01\t\x01\t", "Premature end of data" },
 	};
 
 	for(size_t i = 0; i < N_ELEMENTS(test_cases_err); i++) {

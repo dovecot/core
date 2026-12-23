@@ -667,7 +667,7 @@ static int fn_truncate(const struct var_expand_statement *stmt,
 			}
 			len = (size_t)value;
 			bits = TRUE;
-		} else if (var_expand_parameter_idx(par) == 0) {
+		} else if (key == NULL && var_expand_parameter_idx(par) == 0) {
 			intmax_t value;
 			if (var_expand_parameter_number_or_var(state, par,
 							       &value, error_r) < 0)
