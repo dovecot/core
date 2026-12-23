@@ -1622,6 +1622,9 @@ static void test_var_expand_timestamp(void)
 		{ .key = "tslong", .value = "1749379200.1234567891" },
 		{ .key = "ms", .value = "1700000000500" },
 		{ .key = "ns", .value = "1749379200123456789" },
+		{ .key = "maxts", .value = "9223372036854775807" },
+		{ .key = "mints", .value = "-9223372036854775808" },
+		{ .key = "edgeyear", .value = "67768036191676799" },
 		{ .key = "word", .value = "hello" },
 		VAR_EXPAND_TABLE_END
 	};
@@ -1693,13 +1696,18 @@ static void test_var_expand_timestamp(void)
 		/* from_epoch feeds date */
 		{ .in = "%{ms | from_epoch('ms') | date('%Y-%m-%d %H:%M:%S')}",
 		  .out = "2023-11-14 22:13:20", .ret = 0 },
-		/* date errors */
+		/* date errors and edge cases */
+		{ .in = "%{ts | date('')}", .out = "", .ret = 0 },
 		{ .in = "%{ts | date}", .out = "date: Missing date format",
 		  .ret = -1 },
 		{ .in = "%{ts | date('%H', 'mars')}",
 		  .out = "Unsupported timezone 'mars' for 'date'", .ret = -1 },
 		{ .in = "%{date('%H')}", .out = "date: No value to format as date",
 		  .ret = -1 },
+		{ .in = "%{maxts | date('%Y')}",
+		  .out = "out of range", .ret = -1 },
+		{ .in = "%{mints | date('%Y', 'local')}",
+		  .out = "out of range", .ret = -1 },
 		/* chaining with other filters */
 		{ .in = "%{ts | date('%Y') | upper}", .out = "2025", .ret = 0 },
 		/* ISO 8601 / RFC 3339 formatting (UTC -> 'Z') */
@@ -1718,6 +1726,12 @@ static void test_var_expand_timestamp(void)
 		  .out = "Unsupported timezone 'mars' for 'iso8601'", .ret = -1 },
 		{ .in = "%{iso8601}",
 		  .out = "iso8601: No value to format as ISO 8601", .ret = -1 },
+		{ .in = "%{maxts | iso8601}",
+		  .out = "out of range", .ret = -1 },
+		{ .in = "%{mints | iso8601('local')}",
+		  .out = "out of range", .ret = -1 },
+		{ .in = "%{edgeyear | iso8601}",
+		  .out = "out of range", .ret = -1 },
 	};
 
 	const struct var_expand_params params = {

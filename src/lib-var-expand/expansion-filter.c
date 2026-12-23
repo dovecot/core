@@ -1416,6 +1416,42 @@ static const char *date_strftime_format(const char *dummy ATTR_UNUSED,
 	return format;
 }
 
+#define DATE_STRFTIME_MAX_BUFSIZE (64 * 1024)
+
+static int date_format_tm(const char *format, const struct tm *tm,
+			  const char **result_r, const char **error_r)
+{
+	/* Prepend a sentinel character so a valid empty expansion (e.g.
+	   format="" or "%p" in locales with empty AM/PM) produces ret >= 1
+	   and is not confused with strftime()'s 0 return on buffer overflow. */
+	const char *prefixed = t_strconcat("x", format, NULL);
+	size_t format_len = strlen(prefixed);
+	if (format_len >= DATE_STRFTIME_MAX_BUFSIZE) {
+		*error_r = "Date format is too long";
+		return -1;
+	}
+
+	size_t bufsize = I_MIN(format_len + 32,
+			       (size_t)DATE_STRFTIME_MAX_BUFSIZE);
+	for (;;) {
+		char *buf = t_buffer_get(bufsize);
+		size_t ret = strftime(buf, bufsize,
+				      date_strftime_format("unused", prefixed),
+				      tm);
+		if (ret > 0) {
+			t_buffer_alloc(ret + 1);
+			*result_r = buf + 1;
+			return 0;
+		}
+		if (bufsize >= DATE_STRFTIME_MAX_BUFSIZE) {
+			*error_r = "Formatted date is too long";
+			return -1;
+		}
+		bufsize = I_MIN(bufsize * 2,
+				(size_t)DATE_STRFTIME_MAX_BUFSIZE);
+	}
+}
+
 static int fn_date(const struct var_expand_statement *stmt,
 		   struct var_expand_state *state, const char **error_r)
 {
@@ -1456,22 +1492,31 @@ static int fn_date(const struct var_expand_statement *stmt,
 	if (parse_unixtime(str_c(state->transfer), &sec, &nsec, error_r) < 0)
 		return -1;
 
-	time_t t = (time_t)sec;
-	struct tm tm;
-	if (strcmp(tz, "local") == 0) {
-		if (localtime_r(&t, &tm) == NULL)
-			i_panic("localtime_r() failed: %m");
-	} else if (strcmp(tz, "utc") == 0 || strcmp(tz, "gmt") == 0) {
-		if (gmtime_r(&t, &tm) == NULL)
-			i_panic("gmtime_r() failed: %m");
-	} else {
+	bool is_local;
+	if (strcmp(tz, "local") == 0)
+		is_local = TRUE;
+	else if (strcmp(tz, "utc") == 0 || strcmp(tz, "gmt") == 0)
+		is_local = FALSE;
+	else {
 		*error_r = t_strdup_printf("Unsupported timezone '%s' for 'date'",
 					   tz);
 		return -1;
 	}
 
-	var_expand_state_set_transfer(state,
-				      t_strftime(date_strftime_format("unused", format), &tm));
+	time_t t = (time_t)sec;
+	struct tm tm;
+	if ((intmax_t)t != sec ||
+	    (is_local ? localtime_r(&t, &tm) : gmtime_r(&t, &tm)) == NULL) {
+		*error_r = t_strdup_printf("Timestamp '%s' out of range",
+					   str_c(state->transfer));
+		return -1;
+	}
+
+	const char *formatted;
+	if (date_format_tm(format, &tm, &formatted, error_r) < 0)
+		return -1;
+
+	var_expand_state_set_transfer(state, formatted);
 	return 0;
 }
 
@@ -1504,24 +1549,28 @@ static int fn_iso8601(const struct var_expand_statement *stmt,
 	if (parse_unixtime(str_c(state->transfer), &sec, &nsec, error_r) < 0)
 		return -1;
 
-	time_t t = (time_t)sec;
-	struct tm tm;
-	int zone_offset;
-	if (strcmp(tz, "local") == 0) {
-		if (localtime_r(&t, &tm) == NULL)
-			i_panic("localtime_r() failed: %m");
-		zone_offset = utc_offset(&tm, t);
-	} else if (strcmp(tz, "utc") == 0 || strcmp(tz, "gmt") == 0) {
-		if (gmtime_r(&t, &tm) == NULL)
-			i_panic("gmtime_r() failed: %m");
-		/* INT_MAX makes iso8601_date_create_tm() use the 'Z' suffix */
-		zone_offset = INT_MAX;
-	} else {
+	bool is_local;
+	if (strcmp(tz, "local") == 0)
+		is_local = TRUE;
+	else if (strcmp(tz, "utc") == 0 || strcmp(tz, "gmt") == 0)
+		is_local = FALSE;
+	else {
 		*error_r = t_strdup_printf(
 			"Unsupported timezone '%s' for 'iso8601'", tz);
 		return -1;
 	}
 
+	time_t t = (time_t)sec;
+	struct tm tm;
+	if ((intmax_t)t != sec ||
+	    (is_local ? localtime_r(&t, &tm) : gmtime_r(&t, &tm)) == NULL ||
+	    tm.tm_year > INT_MAX - 1900 || tm.tm_year < INT_MIN + 1) {
+		*error_r = t_strdup_printf("Timestamp '%s' out of range",
+					   str_c(state->transfer));
+		return -1;
+	}
+
+	int zone_offset = is_local ? utc_offset(&tm, t) : INT_MAX;
 	var_expand_state_set_transfer(state,
 				      iso8601_date_create_tm(&tm, zone_offset));
 	return 0;
