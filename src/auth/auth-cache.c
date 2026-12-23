@@ -195,6 +195,7 @@ auth_cache_node_destroy(struct auth_cache *cache, struct auth_cache_node *node)
 	char *key = node->data;
 
 	auth_cache_node_unlink(cache, node);
+	i_assert(cache->tail != node);
 
 	cache->size_left += node->alloc_size;
 	hash_table_remove(cache->hash, key);
