@@ -162,7 +162,8 @@ var_expand_program_execute_one_real(const struct var_expand_program *program,
 		} else
 			str_append_str(state->result, state->transfer);
 	} else {
-		*error_r = t_strdup(state->delayed_error);
+		*error_r = state->delayed_error != NULL ?
+			t_strdup(state->delayed_error) : "No value to expand";
 		ret = -1;
 	}
 	var_expand_state_unset_transfer(state);

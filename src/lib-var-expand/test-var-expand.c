@@ -257,6 +257,9 @@ static void test_var_expand_builtin_filters(void) {
 		{ .in = "%{literal('a') | regexp('(a)|(b)', '\\\\2')}", .out = "regexp: requested value is not set", .ret = -1 },
 		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '\\\\3')}", .out = "regexp: unknown substring", .ret = -1 },
 #endif
+		{ .in = "%{first | regexp(123, 'b')}", .out = "regexp: 123 is not a string", .ret = -1 },
+		{ .in = "%{first | regexp('a', 123)}", .out = "regexp: 123 is not a string", .ret = -1 },
+		{ .in = "%{first | regexp(missing, 'b')}", .out = "regexp: Unknown variable 'missing'", .ret = -1 },
 		/* index */
 		{ .in = "%{user | index('@',0)}", .out = "user", .ret = 0 },
 		{ .in = "%{user | username}", .out = "user", .ret = 0 },
@@ -862,6 +865,10 @@ static void test_var_expand_escape(void)
 		{ .in = "%{feisty}", "'\\' OR \\'1\\'=\\'1'", .ret = 0 },
 		{ .in = "%{clean|safe} and %{feisty}", "hello world and '\\' OR \\'1\\'=\\'1'", .ret = 0 },
 		{ .in = "%{clean|safe|upper}", .out = "safe filter must be last in the filter chain", .ret = -1 },
+		{ .in = "%{safe}", .out = "safe: No value to mark as safe", .ret = -1 },
+		{ .in = "%{missing|safe}", .out = "Unknown variable 'missing'", .ret = -1 },
+		{ .in = "%{clean|safe('extra')}", .out = "safe: Too many positional parameters", .ret = -1 },
+		{ .in = "%{clean|safe(a=1)}", .out = "safe: Unsupported key 'a'", .ret = -1 },
 		/* escape filter */
 		{ .in = "%{clean | escape}", .out = "'\\'hello world\\''", .ret = 0 },
 		{ .in = "%{clean | escape | safe}", .out = "'hello world'", .ret = 0 },
