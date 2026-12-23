@@ -1,10 +1,19 @@
 /* Copyright (c) Dovecot authors, see top-level COPYING file */
 
 #include "lib.h"
+#include "buffer.h"
 #include "ioloop.h"
+#include "mmap-util.h"
+#include "write-full.h"
+#include "unlink-directory.h"
 #include "test-common.h"
+#include "test-dir.h"
 #include "mail-index-private.h"
+#include "mail-index-modseq.h"
 #include "mail-transaction-log-private.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
 
 #define TEST_LOG_VERSION MAIL_TRANSACTION_LOG_VERSION_FULL(1, 3)
 
@@ -435,15 +444,285 @@ test_mail_transaction_log_file_get_modseq_next_offset_inconsistency(void)
 	test_end();
 }
 
+static void test_mail_transaction_update_modseq_ext_intro_truncated(void)
+{
+	struct mail_transaction_header hdr;
+	struct mail_transaction_ext_intro *intro;
+	unsigned char *tiny_buf, *valid_buf;
+	uint64_t cur_modseq;
+
+	test_begin("mail_transaction_update_modseq() truncated ext_intro");
+
+	/* 1) Zero payload bytes with *cur_modseq == 0: must not read
+	   intro->name_size past the end of the buffer. */
+	tiny_buf = i_malloc(1);
+	i_zero(&hdr);
+	hdr.type = MAIL_TRANSACTION_EXT_INTRO;
+	hdr.size = mail_index_uint32_to_offset(sizeof(hdr));
+	cur_modseq = 0;
+	mail_transaction_update_modseq(&hdr, tiny_buf, &cur_modseq,
+				       TEST_LOG_VERSION);
+	test_assert(cur_modseq == 0);
+	i_free(tiny_buf);
+
+	/* 2) Exact sizeof(*intro) payload bytes with name_size == strlen("modseq"),
+	   but zero name bytes following: must not memcmp() past the buffer. */
+	intro = i_new(struct mail_transaction_ext_intro, 1);
+	intro->name_size = strlen(MAIL_INDEX_MODSEQ_EXT_NAME);
+	hdr.type = MAIL_TRANSACTION_EXT_INTRO;
+	hdr.size = mail_index_uint32_to_offset(sizeof(hdr) + sizeof(*intro));
+	cur_modseq = 0;
+	mail_transaction_update_modseq(&hdr, intro, &cur_modseq,
+				       TEST_LOG_VERSION);
+	test_assert(cur_modseq == 0);
+	i_free(intro);
+
+	/* 3) Valid modseq ext_intro starts modseq tracking (0 -> 1). */
+	size_t valid_len = sizeof(*intro) +
+		((strlen(MAIL_INDEX_MODSEQ_EXT_NAME) + 3) & ~3U);
+	valid_buf = i_malloc(valid_len);
+	intro = (struct mail_transaction_ext_intro *)valid_buf;
+	intro->name_size = strlen(MAIL_INDEX_MODSEQ_EXT_NAME);
+	memcpy(intro + 1, MAIL_INDEX_MODSEQ_EXT_NAME, intro->name_size);
+	hdr.type = MAIL_TRANSACTION_EXT_INTRO;
+	hdr.size = mail_index_uint32_to_offset(sizeof(hdr) + valid_len);
+	cur_modseq = 0;
+	mail_transaction_update_modseq(&hdr, valid_buf, &cur_modseq,
+				       TEST_LOG_VERSION);
+	test_assert(cur_modseq == 1);
+	i_free(valid_buf);
+
+	test_end();
+}
+
+static void test_write_log_file(const char *dir, const void *data, size_t size)
+{
+	const char *error;
+	(void)unlink_directory(dir, UNLINK_DIRECTORY_FLAG_RMDIR, &error);
+	if (mkdir(dir, 0700) < 0)
+		i_fatal("mkdir(%s) failed: %m", dir);
+	const char *path = t_strconcat(dir, "/test.dovecot.index.log", NULL);
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd == -1)
+		i_fatal("open(%s) failed: %m", path);
+	if (write_full(fd, data, size) < 0)
+		i_fatal("write(%s) failed: %m", path);
+	i_close_fd(&fd);
+}
+
+static void test_mail_transaction_log_file_truncated_boundary(void)
+{
+	const char *dir = test_dir_prepend("log-boundary");
+	const char *error;
+	struct mail_index *index;
+	struct mail_transaction_log_header log_hdr;
+	struct mail_transaction_header thdr;
+	struct mail_transaction_log_file *file;
+	const char *reason = NULL;
+	size_t page_size = mmap_get_page_size();
+	unsigned char *buf;
+
+	test_begin("mail_transaction_log_file truncated boundary record");
+
+	/* Build an exact page-sized transaction log whose last 8 bytes are a
+	   MAIL_TRANSACTION_BOUNDARY | MAIL_TRANSACTION_EXTERNAL header with
+	   0 payload bytes. Under mmap(), reading boundary->size past the
+	   header faults into the next unmapped page. */
+	buf = i_malloc(page_size);
+	i_zero(&log_hdr);
+	log_hdr.major_version = MAIL_TRANSACTION_LOG_MAJOR_VERSION;
+	log_hdr.minor_version = MAIL_TRANSACTION_LOG_MINOR_VERSION;
+	log_hdr.hdr_size = sizeof(log_hdr);
+	log_hdr.indexid = 12345;
+	log_hdr.file_seq = 1;
+	log_hdr.initial_modseq = 1;
+#ifndef WORDS_BIGENDIAN
+	log_hdr.compat_flags |= MAIL_INDEX_COMPAT_LITTLE_ENDIAN;
+#endif
+	memcpy(buf, &log_hdr, sizeof(log_hdr));
+
+	/* Pad between log header and page_size - sizeof(thdr) with one benign
+	   MAIL_TRANSACTION_INDEX_UNDELETED record. */
+	size_t pad_size = page_size - sizeof(log_hdr) - sizeof(thdr);
+	i_zero(&thdr);
+	thdr.type = MAIL_TRANSACTION_INDEX_UNDELETED;
+	thdr.size = mail_index_uint32_to_offset(pad_size);
+	memcpy(buf + sizeof(log_hdr), &thdr, sizeof(thdr));
+
+	/* Place truncated BOUNDARY record at the very end of the page. */
+	i_zero(&thdr);
+	thdr.type = MAIL_TRANSACTION_BOUNDARY | MAIL_TRANSACTION_EXTERNAL;
+	thdr.size = mail_index_uint32_to_offset(sizeof(thdr));
+	memcpy(buf + page_size - sizeof(thdr), &thdr, sizeof(thdr));
+
+	test_write_log_file(dir, buf, page_size);
+	i_free(buf);
+
+	index = mail_index_alloc(NULL, dir, "test.dovecot.index");
+	index->filepath = i_strconcat(dir, "/test.dovecot.index", NULL);
+	index->indexid = 12345;
+	index->log->filepath = i_strconcat(index->filepath,
+					   MAIL_TRANSACTION_LOG_SUFFIX, NULL);
+	index->log->filepath2 = i_strconcat(index->log->filepath, ".2", NULL);
+	file = mail_transaction_log_file_alloc(index->log, index->log->filepath);
+	test_assert(mail_transaction_log_file_open(file, &reason) == 1);
+
+	test_expect_error_string("boundary record too small");
+	test_assert(mail_transaction_log_file_map(file, file->hdr.hdr_size,
+						  UOFF_T_MAX, &reason) == 0);
+	test_expect_no_more_errors();
+	test_assert(file->corrupted);
+
+	mail_transaction_log_close(index->log);
+	i_free(index->filepath);
+	mail_index_free(&index);
+	(void)unlink_directory(dir, UNLINK_DIRECTORY_FLAG_RMDIR, &error);
+	test_end();
+}
+
+static void test_mail_transaction_log_file_corrupt_tail_offset(void)
+{
+	const char *dir = test_dir_prepend("log-tail");
+	const char *error;
+	struct mail_index *index;
+	struct mail_transaction_log_header log_hdr;
+	struct mail_transaction_header thdr;
+	struct mail_transaction_header_update hu;
+	struct mail_transaction_log_file *file;
+	const char *reason = NULL;
+	buffer_t *buf;
+	uint32_t bad_tail = 0x10000;
+
+	test_begin("mail_transaction_log_file corrupt tail_offset");
+
+	buf = t_buffer_create(128);
+	i_zero(&log_hdr);
+	log_hdr.major_version = MAIL_TRANSACTION_LOG_MAJOR_VERSION;
+	log_hdr.minor_version = MAIL_TRANSACTION_LOG_MINOR_VERSION;
+	log_hdr.hdr_size = sizeof(log_hdr);
+	log_hdr.indexid = 12345;
+	log_hdr.file_seq = 1;
+	log_hdr.initial_modseq = 1;
+#ifndef WORDS_BIGENDIAN
+	log_hdr.compat_flags |= MAIL_INDEX_COMPAT_LITTLE_ENDIAN;
+#endif
+	buffer_append(buf, &log_hdr, sizeof(log_hdr));
+
+	i_zero(&thdr);
+	thdr.type = MAIL_TRANSACTION_HEADER_UPDATE | MAIL_TRANSACTION_EXTERNAL;
+	thdr.size = mail_index_uint32_to_offset(sizeof(thdr) + sizeof(hu) +
+						sizeof(bad_tail));
+	buffer_append(buf, &thdr, sizeof(thdr));
+
+	i_zero(&hu);
+	hu.offset = offsetof(struct mail_index_header, log_file_tail_offset);
+	hu.size = sizeof(bad_tail);
+	buffer_append(buf, &hu, sizeof(hu));
+	buffer_append(buf, &bad_tail, sizeof(bad_tail));
+
+	test_write_log_file(dir, buf->data, buf->used);
+
+	index = mail_index_alloc(NULL, dir, "test.dovecot.index");
+	index->filepath = i_strconcat(dir, "/test.dovecot.index", NULL);
+	index->indexid = 12345;
+	index->log->filepath = i_strconcat(index->filepath,
+					   MAIL_TRANSACTION_LOG_SUFFIX, NULL);
+	index->log->filepath2 = i_strconcat(index->log->filepath, ".2", NULL);
+	file = mail_transaction_log_file_alloc(index->log, index->log->filepath);
+
+	test_expect_error_string("log_file_tail_offset");
+	test_assert(mail_transaction_log_file_open(file, &reason) == 1);
+	test_expect_no_more_errors();
+	test_assert(file->corrupted);
+	test_assert(file->sync_offset == file->hdr.hdr_size);
+
+	mail_transaction_log_close(index->log);
+	i_free(index->filepath);
+	mail_index_free(&index);
+	(void)unlink_directory(dir, UNLINK_DIRECTORY_FLAG_RMDIR, &error);
+	test_end();
+}
+
+static void test_mail_transaction_log_modseq_corrupt_snapshot(void)
+{
+	struct mail_index *index;
+	struct mail_transaction_log_file *file;
+	struct mail_index_view *view;
+	struct mail_index_transaction *trans;
+	const char *error = NULL;
+	uint64_t modseq = 0;
+	uint32_t seq;
+	uoff_t mid_offset;
+
+	test_begin("mail_transaction_log_file_get_highest_modseq_at() corrupt snapshot");
+
+	index = test_mail_index_open();
+	file = index->log->head;
+
+	view = mail_index_view_open(index);
+	trans = mail_index_transaction_begin(view, 0);
+	mail_index_append(trans, 1, &seq);
+	test_assert(mail_index_transaction_commit(&trans) == 0);
+	mid_offset = file->sync_offset;
+	mail_index_view_close(&view);
+
+	view = mail_index_view_open(index);
+	trans = mail_index_transaction_begin(view, 0);
+	mail_index_append(trans, 2, &seq);
+	test_assert(mail_index_transaction_commit(&trans) == 0);
+	mail_index_view_close(&view);
+
+	/* 1) Unaligned modseq_hdr_snapshot.log_offset must be ignored rather
+	   than dereferenced at an unaligned address. */
+	index->map->modseq_hdr_snapshot.log_seq = file->hdr.file_seq;
+	index->map->modseq_hdr_snapshot.log_offset = file->hdr.hdr_size + 1;
+	index->map->modseq_hdr_snapshot.highest_modseq = 1;
+	test_assert(mail_transaction_log_file_get_highest_modseq_at(
+		file, mid_offset, &modseq, &error) == 1);
+	test_assert(modseq == 2);
+
+	/* 2) Corrupt offset leaving only 4 bytes before buffer end in an
+	   exact-sized buffer: log_get_synced_record() must reject it before
+	   dereferencing 8-byte hdr->size past the buffer. */
+	size_t exact_size = file->buffer->used;
+	unsigned char *exact_data = i_malloc(exact_size);
+	memcpy(exact_data, file->buffer->data, exact_size);
+	buffer_t *orig_buf = file->buffer;
+	buffer_t exact_buf;
+	buffer_create_from_const_data(&exact_buf, exact_data, exact_size);
+	file->buffer = &exact_buf;
+	memset(file->modseq_cache, 0, sizeof(file->modseq_cache));
+
+	index->map->modseq_hdr_snapshot.log_seq = file->hdr.file_seq;
+	index->map->modseq_hdr_snapshot.log_offset = file->sync_offset - 4;
+	index->map->modseq_hdr_snapshot.highest_modseq = 1;
+
+	test_expect_error_string("Invalid offset");
+	test_assert(mail_transaction_log_file_get_highest_modseq_at(
+		file, file->sync_offset - 1, &modseq, &error) == 0);
+	test_expect_no_more_errors();
+
+	file->buffer = orig_buf;
+	i_free(exact_data);
+	mail_index_close(index);
+	mail_index_free(&index);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
 		test_mail_transaction_update_modseq,
 		test_mail_transaction_update_modseq_partial_record,
+		test_mail_transaction_update_modseq_ext_intro_truncated,
+		test_mail_transaction_log_file_truncated_boundary,
+		test_mail_transaction_log_file_corrupt_tail_offset,
+		test_mail_transaction_log_modseq_corrupt_snapshot,
 		test_mail_transaction_log_file_modseq_offsets,
 		test_mail_transaction_log_file_get_modseq_next_offset_inconsistency,
 		NULL
 	};
+	test_dir_init("mail-transaction-log-file");
 	ioloop_time = 1;
 	return test_run(test_functions);
 }

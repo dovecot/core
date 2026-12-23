@@ -111,7 +111,7 @@ int mail_index_map_ext_get_next(struct mail_index_map *map,
 				const char **name_r)
 {
 	const struct mail_index_ext_header *ext_hdr;
-	unsigned int offset, name_offset;
+	unsigned int offset, name_offset, ext_hdr_size;
 
 	offset = *offset_p;
 	*name_r = "";
@@ -123,14 +123,16 @@ int mail_index_map_ext_get_next(struct mail_index_map *map,
 	   - extension header contents
 	   - 64bit alignment padding
 	*/
+	if (offset >= map->hdr.header_size ||
+	    sizeof(*ext_hdr) >= map->hdr.header_size - offset)
+		return -1;
 	name_offset = offset + sizeof(*ext_hdr);
 	ext_hdr = MAIL_INDEX_MAP_HDR_OFFSET(map, offset);
-	if (offset + sizeof(*ext_hdr) >= map->hdr.header_size)
-		return -1;
 
-	offset += mail_index_map_ext_hdr_offset(ext_hdr->name_size);
-	if (offset > map->hdr.header_size)
+	ext_hdr_size = mail_index_map_ext_hdr_offset(ext_hdr->name_size);
+	if (ext_hdr_size > map->hdr.header_size - offset)
 		return -1;
+	offset += ext_hdr_size;
 
 	*name_r = t_strndup(MAIL_INDEX_MAP_HDR_OFFSET(map, name_offset),
 			    ext_hdr->name_size);

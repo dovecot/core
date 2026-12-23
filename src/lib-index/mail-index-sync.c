@@ -43,8 +43,13 @@ static void mail_index_sync_add_expunge(struct mail_index_sync_ctx *ctx)
 	uint32_t uid;
 
 	for (i = 0; i < size; i++) {
-		for (uid = e[i].uid1; uid <= e[i].uid2; uid++)
+		if (e[i].uid1 == 0 || e[i].uid1 > e[i].uid2)
+			continue;
+		for (uid = e[i].uid1; ; uid++) {
 			mail_index_expunge(ctx->sync_trans, uid);
+			if (uid == e[i].uid2)
+				break;
+		}
 	}
 }
 
@@ -96,10 +101,14 @@ static void mail_index_sync_add_keyword_update(struct mail_index_sync_ctx *ctx)
 	keywords = mail_index_keywords_create(ctx->index, keyword_names);
 
 	for (i = 0; i < count; i++) {
+		if (uids[i].seq1 == 0 || uids[i].seq1 > uids[i].seq2)
+			continue;
 		/* FIXME: mail_index_update_keywords_range() */
-		for (uid = uids[i].seq1; uid <= uids[i].seq2; uid++) {
+		for (uid = uids[i].seq1; ; uid++) {
 			mail_index_update_keywords(ctx->sync_trans, uid,
 						   u->modify_type, keywords);
+			if (uid == uids[i].seq2)
+				break;
 		}
 	}
 
@@ -115,9 +124,13 @@ static void mail_index_sync_add_keyword_reset(struct mail_index_sync_ctx *ctx)
 
 	keywords = mail_index_keywords_create(ctx->index, NULL);
 	for (i = 0; i < size; i++) {
-		for (uid = u[i].uid1; uid <= u[i].uid2; uid++) {
+		if (u[i].uid1 == 0 || u[i].uid1 > u[i].uid2)
+			continue;
+		for (uid = u[i].uid1; ; uid++) {
 			mail_index_update_keywords(ctx->sync_trans, uid,
 						   MODIFY_REPLACE, keywords);
+			if (uid == u[i].uid2)
+				break;
 		}
 	}
 	mail_index_keywords_unref(&keywords);

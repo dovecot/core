@@ -80,16 +80,27 @@ log_get_synced_record(struct mail_transaction_log_file *file, uoff_t *offset,
 		      const char **error_r)
 {
 	const struct mail_transaction_header *hdr;
+	size_t rel_offset, avail;
 	uint32_t trans_size;
 
-	hdr = CONST_PTR_OFFSET(file->buffer->data,
-			       *offset - file->buffer_offset);
+	if (*offset < file->buffer_offset ||
+	    (*offset % sizeof(uint32_t)) != 0 ||
+	    *offset - file->buffer_offset > file->buffer->used ||
+	    file->buffer->used - (*offset - file->buffer_offset) < sizeof(*hdr)) {
+		*error_r = t_strdup_printf(
+			"Transaction log corrupted unexpectedly at "
+			"%"PRIuUOFF_T": Invalid offset", *offset);
+		mail_transaction_log_file_set_corrupted(file, "%s", *error_r);
+		return -1;
+	}
+	rel_offset = *offset - file->buffer_offset;
+	avail = file->buffer->used - rel_offset;
+	hdr = CONST_PTR_OFFSET(file->buffer->data, rel_offset);
 
 	/* we've already synced this record at some point. it should
 	   be valid. */
 	trans_size = mail_index_offset_to_uint32(hdr->size);
-	if (trans_size < sizeof(*hdr) ||
-	    *offset - file->buffer_offset + trans_size > file->buffer->used) {
+	if (trans_size < sizeof(*hdr) || trans_size > avail) {
 		*error_r = t_strdup_printf(
 			"Transaction log corrupted unexpectedly at "
 			"%"PRIuUOFF_T": Invalid size %u (type=%x)",
@@ -143,6 +154,7 @@ int mail_transaction_log_file_get_highest_modseq_at(
 		&file->log->index->map->modseq_hdr_snapshot;
 	if (modseq_hdr != NULL &&
 	    modseq_hdr->log_seq == file->hdr.file_seq &&
+	    (modseq_hdr->log_offset % sizeof(uint32_t)) == 0 &&
 	    modseq_hdr->log_offset <= offset &&
 	    modseq_hdr->log_offset >= cur_offset) {
 		cur_offset = modseq_hdr->log_offset;
@@ -159,7 +171,7 @@ int mail_transaction_log_file_get_highest_modseq_at(
 	}
 
 	i_assert(cur_offset >= file->buffer_offset);
-	i_assert(cur_offset + file->buffer->used >= offset);
+	i_assert(file->buffer_offset + file->buffer->used >= offset);
 	while (cur_offset < offset) {
 		if (log_get_synced_record(file, &cur_offset, &hdr, error_r) < 0)
 			return 0;

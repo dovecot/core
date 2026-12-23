@@ -821,15 +821,24 @@ mail_index_sync_ext_atomic_inc(struct mail_index_sync_map_ctx *ctx,
 	case 1:
 		orig_num = *(const uint8_t *)data;
 		break;
-	case 2:
-		orig_num = *(const uint16_t *)data;
+	case 2: {
+		uint16_t num16;
+		memcpy(&num16, data, sizeof(num16));
+		orig_num = num16;
 		break;
-	case 4:
-		orig_num = *(const uint32_t *)data;
+	}
+	case 4: {
+		uint32_t num32;
+		memcpy(&num32, data, sizeof(num32));
+		orig_num = num32;
 		break;
-	case 8:
-		orig_num = *(const uint64_t *)data;
+	}
+	case 8: {
+		uint64_t num64;
+		memcpy(&num64, data, sizeof(num64));
+		orig_num = num64;
 		break;
+	}
 	default:
 		mail_index_sync_set_corrupted(ctx,
 			"Extension record inc with invalid size=%u",
@@ -873,14 +882,18 @@ mail_index_sync_ext_atomic_inc(struct mail_index_sync_map_ctx *ctx,
 	case 1:
 		*(uint8_t *)data = (uint8_t)new_num;
 		break;
-	case 2:
-		*(uint16_t *)data = (uint16_t)new_num;
+	case 2: {
+		uint16_t num16 = (uint16_t)new_num;
+		memcpy(data, &num16, sizeof(num16));
 		break;
-	case 4:
-		*(uint32_t *)data = (uint32_t)new_num;
+	}
+	case 4: {
+		uint32_t num32 = (uint32_t)new_num;
+		memcpy(data, &num32, sizeof(num32));
 		break;
+	}
 	case 8:
-		*(uint64_t *)data = new_num;
+		memcpy(data, &new_num, sizeof(new_num));
 		break;
 	default:
 		i_unreached();

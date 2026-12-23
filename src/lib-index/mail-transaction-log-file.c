@@ -1116,9 +1116,12 @@ log_file_track_mailbox_sync_offset_hdr(struct mail_transaction_log_file *file,
 			/* ignore shrinking tail offsets */
 			return 1;
 		} else if (tail_offset > file->sync_offset + trans_size) {
-			mail_transaction_log_file_set_corrupted(file,
+			*error_r = t_strdup_printf(
 				"log_file_tail_offset %u goes past sync offset %"PRIuUOFF_T,
 				tail_offset, file->sync_offset + trans_size);
+			mail_transaction_log_file_set_corrupted(file, "%s",
+								*error_r);
+			return -1;
 		} else {
 			file->last_read_hdr_tail_offset = tail_offset;
 			if (tail_offset > file->max_tail_offset)
@@ -1161,7 +1164,7 @@ void mail_transaction_update_modseq(const struct mail_transaction_header *hdr,
 	uint32_t trans_size;
 
 	trans_size = mail_index_offset_to_uint32(hdr->size);
-	i_assert(trans_size != 0);
+	i_assert(trans_size >= sizeof(*hdr));
 
 	if (*cur_modseq != 0) {
 		/* tracking modseqs */
@@ -1172,8 +1175,10 @@ void mail_transaction_update_modseq(const struct mail_transaction_header *hdr,
 		const struct mail_transaction_ext_intro *intro = data;
 		const unsigned int modseq_ext_len =
 			strlen(MAIL_INDEX_MODSEQ_EXT_NAME);
+		const uint32_t data_size = trans_size - sizeof(*hdr);
 
-		if (intro->name_size == modseq_ext_len &&
+		if (data_size >= sizeof(*intro) + modseq_ext_len &&
+		    intro->name_size == modseq_ext_len &&
 		    memcmp(intro + 1, MAIL_INDEX_MODSEQ_EXT_NAME,
 			   modseq_ext_len) == 0) {
 			/* modseq tracking started */
@@ -1271,11 +1276,17 @@ log_file_track_sync(struct mail_transaction_log_file *file,
 	case MAIL_TRANSACTION_BOUNDARY: {
 		const struct mail_transaction_boundary *boundary =
 			(const void *)(hdr + 1);
-		size_t wanted_buffer_size;
+		size_t avail;
 
-		wanted_buffer_size = file->sync_offset - file->buffer_offset +
-			boundary->size;
-		if (wanted_buffer_size > file->buffer->used) {
+		if (trans_size < sizeof(*hdr) + sizeof(*boundary)) {
+			*error_r = "boundary record too small";
+			mail_transaction_log_file_set_corrupted(file, "%s",
+								*error_r);
+			return -1;
+		}
+		avail = file->buffer->used -
+			(file->sync_offset - file->buffer_offset);
+		if (boundary->size > avail) {
 			/* the full transaction hasn't been written yet */
 			return 0;
 		}
@@ -1345,7 +1356,7 @@ mail_transaction_log_file_sync(struct mail_transaction_log_file *file,
 			return 0;
 		}
 
-		if (file->sync_offset - file->buffer_offset + trans_size > size)
+		if (trans_size > size - (file->sync_offset - file->buffer_offset))
 			break;
 
 		/* transaction has been fully written */
