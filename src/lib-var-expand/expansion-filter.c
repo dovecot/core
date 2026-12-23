@@ -124,7 +124,8 @@ static int fn_calculate(const struct var_expand_statement *stmt,
 
 	enum var_expand_statement_operator oper =
 		VAR_EXPAND_STATEMENT_OPER_COUNT;
-	intmax_t right;
+	intmax_t right = 0;
+	bool got_oper = FALSE, got_right = FALSE;
 
 	while (var_expand_parameter_iter_more(ctx)) {
 		const struct var_expand_parameter *par =
@@ -134,21 +135,39 @@ static int fn_calculate(const struct var_expand_statement *stmt,
 			ERROR_UNSUPPORTED_KEY(key);
 
 		switch (var_expand_parameter_idx(par)) {
-		case 0:
-			if (var_expand_parameter_number(par, FALSE, &right) < 0) {
+		case 0: {
+			intmax_t oper_num;
+			if (var_expand_parameter_number(par, FALSE, &oper_num) < 0) {
 				*error_r = "Missing operator";
 				return -1;
 			}
-			oper = right;
+			if (oper_num < 0 ||
+			    oper_num >= VAR_EXPAND_STATEMENT_OPER_COUNT) {
+				*error_r = "Invalid operator";
+				return -1;
+			}
+			oper = (enum var_expand_statement_operator)oper_num;
+			got_oper = TRUE;
 			break;
+		}
 		case 1:
 			if (var_expand_parameter_number_or_var(state, par, &right,
 							       error_r) < 0)
 				return -1;
+			got_right = TRUE;
 			break;
 		default:
 			ERROR_TOO_MANY_UNNAMED_PARAMETERS;
 		}
+	}
+
+	if (!got_oper) {
+		*error_r = "Missing operator";
+		return -1;
+	}
+	if (!got_right) {
+		*error_r = "Missing right-hand side";
+		return -1;
 	}
 
 	ERROR_IF_NO_TRANSFER_TO("calculate");
@@ -182,12 +201,31 @@ static int fn_calculate(const struct var_expand_statement *stmt,
 
 	switch (oper) {
 	case VAR_EXPAND_STATEMENT_OPER_PLUS:
+		if ((right > 0 && value > INTMAX_MAX - right) ||
+		    (right < 0 && value < INTMAX_MIN - right)) {
+			*error_r = "Integer overflow";
+			return -1;
+		}
 		value += right;
 		break;
 	case VAR_EXPAND_STATEMENT_OPER_MINUS:
+		if ((right < 0 && value > INTMAX_MAX + right) ||
+		    (right > 0 && value < INTMAX_MIN + right)) {
+			*error_r = "Integer overflow";
+			return -1;
+		}
 		value -= right;
 		break;
 	case VAR_EXPAND_STATEMENT_OPER_STAR:
+		if ((value > 0 &&
+		     ((right > 0 && value > INTMAX_MAX / right) ||
+		      (right < 0 && right < INTMAX_MIN / value))) ||
+		    (value < 0 &&
+		     ((right > 0 && value < INTMAX_MIN / right) ||
+		      (right < 0 && value < INTMAX_MAX / right)))) {
+			*error_r = "Integer overflow";
+			return -1;
+		}
 		value *= right;
 		break;
 	case VAR_EXPAND_STATEMENT_OPER_SLASH:
@@ -271,16 +309,18 @@ static int fn_hash_algo(const struct var_expand_statement *stmt, const char *alg
 		const char *key = var_expand_parameter_key(par);
 		/* if called as hash(), allow algorithm as idx 0 */
 		if (key == NULL) {
-			if (!algo_from_param || var_expand_parameter_idx(par) > 0)
+			if (!algo_from_param || var_expand_parameter_idx(par) != 0)
 				ERROR_TOO_MANY_UNNAMED_PARAMETERS;
-			if (var_expand_parameter_idx(par) == 0)
-				continue;
+			continue;
 		}
-		i_assert(key != NULL);
 		if (strcmp(key, "rounds") == 0) {
 			if (var_expand_parameter_number_or_var(state, par,
 							       &rounds, error_r) < 0)
 				return -1;
+			if (rounds < 1 || rounds > INT_MAX) {
+				*error_r = "Rounds out of bounds";
+				return -1;
+			}
 		} else if (strcmp(key, "salt") == 0) {
 			if (var_expand_parameter_string_or_var(state, par,
 							       &salt, error_r) < 0)
@@ -294,7 +334,7 @@ static int fn_hash_algo(const struct var_expand_statement *stmt, const char *alg
 	buffer_t *input = t_buffer_create(state->transfer->used);
 	buffer_append(input, state->transfer->data, state->transfer->used);
 
-	for (int i = 0; i < rounds; i++) {
+	for (intmax_t i = 0; i < rounds; i++) {
 		unsigned char ctx[method->context_size];
 		unsigned char result[method->digest_size];
 
@@ -418,7 +458,7 @@ static int fn_unbase64(const struct var_expand_statement *stmt,
 							       &value, error_r) < 0)
 				return -1;
 			if (value == 0)
-				flags |= BASE64_ENCODE_FLAG_NO_PADDING;
+				flags |= BASE64_DECODE_FLAG_NO_PADDING;
 			else if (value == 1)
 				; /* do nothing */
 			else {
@@ -444,8 +484,12 @@ static int fn_unbase64(const struct var_expand_statement *stmt,
 	ERROR_IF_NO_TRANSFER_TO("unbase64");
 
 	buffer_t *result =
-		t_base64_scheme_decode(scheme, flags, state->transfer->data,
-				       state->transfer->used);
+		t_buffer_create(MAX_BASE64_DECODED_SIZE(state->transfer->used));
+	if (base64_scheme_decode(scheme, flags, state->transfer->data,
+				 state->transfer->used, result) < 0) {
+		*error_r = "Invalid base64 input";
+		return -1;
+	}
 	var_expand_state_set_transfer_binary(state, result->data, result->used);
 	return 0;
 }
@@ -623,7 +667,7 @@ static int fn_truncate(const struct var_expand_statement *stmt,
 			}
 			len = (size_t)value;
 			bits = TRUE;
-		} else if (var_expand_parameter_idx(par) == 0) {
+		} else if (key == NULL && var_expand_parameter_idx(par) == 0) {
 			intmax_t value;
 			if (var_expand_parameter_number_or_var(state, par,
 							       &value, error_r) < 0)
@@ -800,7 +844,6 @@ static int fn_regexp(const struct var_expand_statement *stmt,
 	/* pattern and replacement */
 	const char *pat = NULL;
 	const char *rep = NULL;
-	const char *error;
 	struct var_expand_parameter_iter_context *ctx =
 		var_expand_parameter_iter_init(stmt);
 	while (var_expand_parameter_iter_more(ctx)) {
@@ -811,7 +854,7 @@ static int fn_regexp(const struct var_expand_statement *stmt,
 			ERROR_UNSUPPORTED_KEY(key);
 		const char *value;
 		if (var_expand_parameter_string_or_var(state, par, &value,
-						       &error) < 0)
+						       error_r) < 0)
 			return -1;
 		switch (var_expand_parameter_idx(par)) {
 		case 0:
@@ -1094,15 +1137,38 @@ static int fn_fill(const struct var_expand_statement *stmt, bool left,
 		*error_r = "Missing amount";
 		return -1;
 	}
+	if (*filler == '\0') {
+		*error_r = "Filler cannot be empty";
+		return -1;
+	}
 
 	ERROR_IF_NO_TRANSFER_TO("fill");
 
 	/* do nothing if it's already long enough */
-	while (str_len(state->transfer) < (size_t)amount) {
-		if (left)
-			str_insert(state->transfer, 0, filler);
-		else
-			str_append(state->transfer, filler);
+	size_t cur_len = str_len(state->transfer);
+	if (cur_len >= amount)
+		return 0;
+
+	size_t filler_len = strlen(filler);
+	size_t needed = amount - cur_len;
+	size_t reps = (needed - 1) / filler_len + 1;
+
+	if (reps > SIZE_MAX / filler_len ||
+	    cur_len > SIZE_MAX - reps * filler_len) {
+		*error_r = "Fill length out of bounds";
+		return -1;
+	}
+
+	if (left) {
+		string_t *tmp = t_str_new(cur_len + reps * filler_len);
+		for (size_t i = 0; i < reps; i++)
+			str_append_data(tmp, filler, filler_len);
+		str_append_data(tmp, state->transfer->data,
+				state->transfer->used);
+		var_expand_state_set_transfer_data(state, tmp->data, tmp->used);
+	} else {
+		for (size_t i = 0; i < reps; i++)
+			str_append_data(state->transfer, filler, filler_len);
 	}
 
 	return 0;
@@ -1155,6 +1221,8 @@ static int fn_safe(const struct var_expand_statement *stmt,
 		   struct var_expand_state *state,
 		   const char **error_r)
 {
+	ERROR_IF_ANY_PARAMETERS;
+	ERROR_IF_NO_TRANSFER_TO("mark as safe");
 	if (stmt->next != NULL) {
 		*error_r = "safe filter must be last in the filter chain";
 		return -1;
@@ -1348,6 +1416,42 @@ static const char *date_strftime_format(const char *dummy ATTR_UNUSED,
 	return format;
 }
 
+#define DATE_STRFTIME_MAX_BUFSIZE (64 * 1024)
+
+static int date_format_tm(const char *format, const struct tm *tm,
+			  const char **result_r, const char **error_r)
+{
+	/* Prepend a sentinel character so a valid empty expansion (e.g.
+	   format="" or "%p" in locales with empty AM/PM) produces ret >= 1
+	   and is not confused with strftime()'s 0 return on buffer overflow. */
+	const char *prefixed = t_strconcat("x", format, NULL);
+	size_t format_len = strlen(prefixed);
+	if (format_len >= DATE_STRFTIME_MAX_BUFSIZE) {
+		*error_r = "Date format is too long";
+		return -1;
+	}
+
+	size_t bufsize = I_MIN(format_len + 32,
+			       (size_t)DATE_STRFTIME_MAX_BUFSIZE);
+	for (;;) {
+		char *buf = t_buffer_get(bufsize);
+		size_t ret = strftime(buf, bufsize,
+				      date_strftime_format("unused", prefixed),
+				      tm);
+		if (ret > 0) {
+			t_buffer_alloc(ret + 1);
+			*result_r = buf + 1;
+			return 0;
+		}
+		if (bufsize >= DATE_STRFTIME_MAX_BUFSIZE) {
+			*error_r = "Formatted date is too long";
+			return -1;
+		}
+		bufsize = I_MIN(bufsize * 2,
+				(size_t)DATE_STRFTIME_MAX_BUFSIZE);
+	}
+}
+
 static int fn_date(const struct var_expand_statement *stmt,
 		   struct var_expand_state *state, const char **error_r)
 {
@@ -1388,22 +1492,31 @@ static int fn_date(const struct var_expand_statement *stmt,
 	if (parse_unixtime(str_c(state->transfer), &sec, &nsec, error_r) < 0)
 		return -1;
 
-	time_t t = (time_t)sec;
-	struct tm tm;
-	if (strcmp(tz, "local") == 0) {
-		if (localtime_r(&t, &tm) == NULL)
-			i_panic("localtime_r() failed: %m");
-	} else if (strcmp(tz, "utc") == 0 || strcmp(tz, "gmt") == 0) {
-		if (gmtime_r(&t, &tm) == NULL)
-			i_panic("gmtime_r() failed: %m");
-	} else {
+	bool is_local;
+	if (strcmp(tz, "local") == 0)
+		is_local = TRUE;
+	else if (strcmp(tz, "utc") == 0 || strcmp(tz, "gmt") == 0)
+		is_local = FALSE;
+	else {
 		*error_r = t_strdup_printf("Unsupported timezone '%s' for 'date'",
 					   tz);
 		return -1;
 	}
 
-	var_expand_state_set_transfer(state,
-				      t_strftime(date_strftime_format("unused", format), &tm));
+	time_t t = (time_t)sec;
+	struct tm tm;
+	if ((intmax_t)t != sec ||
+	    (is_local ? localtime_r(&t, &tm) : gmtime_r(&t, &tm)) == NULL) {
+		*error_r = t_strdup_printf("Timestamp '%s' out of range",
+					   str_c(state->transfer));
+		return -1;
+	}
+
+	const char *formatted;
+	if (date_format_tm(format, &tm, &formatted, error_r) < 0)
+		return -1;
+
+	var_expand_state_set_transfer(state, formatted);
 	return 0;
 }
 
@@ -1436,24 +1549,28 @@ static int fn_iso8601(const struct var_expand_statement *stmt,
 	if (parse_unixtime(str_c(state->transfer), &sec, &nsec, error_r) < 0)
 		return -1;
 
-	time_t t = (time_t)sec;
-	struct tm tm;
-	int zone_offset;
-	if (strcmp(tz, "local") == 0) {
-		if (localtime_r(&t, &tm) == NULL)
-			i_panic("localtime_r() failed: %m");
-		zone_offset = utc_offset(&tm, t);
-	} else if (strcmp(tz, "utc") == 0 || strcmp(tz, "gmt") == 0) {
-		if (gmtime_r(&t, &tm) == NULL)
-			i_panic("gmtime_r() failed: %m");
-		/* INT_MAX makes iso8601_date_create_tm() use the 'Z' suffix */
-		zone_offset = INT_MAX;
-	} else {
+	bool is_local;
+	if (strcmp(tz, "local") == 0)
+		is_local = TRUE;
+	else if (strcmp(tz, "utc") == 0 || strcmp(tz, "gmt") == 0)
+		is_local = FALSE;
+	else {
 		*error_r = t_strdup_printf(
 			"Unsupported timezone '%s' for 'iso8601'", tz);
 		return -1;
 	}
 
+	time_t t = (time_t)sec;
+	struct tm tm;
+	if ((intmax_t)t != sec ||
+	    (is_local ? localtime_r(&t, &tm) : gmtime_r(&t, &tm)) == NULL ||
+	    tm.tm_year > INT_MAX - 1900 || tm.tm_year < INT_MIN + 1) {
+		*error_r = t_strdup_printf("Timestamp '%s' out of range",
+					   str_c(state->transfer));
+		return -1;
+	}
+
+	int zone_offset = is_local ? utc_offset(&tm, t) : INT_MAX;
 	var_expand_state_set_transfer(state,
 				      iso8601_date_create_tm(&tm, zone_offset));
 	return 0;

@@ -35,12 +35,14 @@ bool var_expand_execute_stmt(struct var_expand_state *state,
 
 	if (var_expand_find_filter(stmt->function, &fn) == 0) {
 		int ret;
+		error = NULL;
 		T_BEGIN {
 			ret = (*fn)(stmt, state, &error);
 		} T_END_PASS_STR_IF(ret < 0, &error);
 		i_free(delayed_error);
 		/* this is to allow e.g. default to work correctly */
 		if (ret < 0) {
+			i_assert(error != NULL);
 			var_expand_state_unset_transfer(state);
 			if (state->delayed_error != NULL) {
 				/* The earlier error is the root cause for

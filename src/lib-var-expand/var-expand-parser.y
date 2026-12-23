@@ -273,7 +273,6 @@ static void create_literal(VAR_EXPAND_PARSER_STYPE *pstate,
 	pstate->p->only_literal = TRUE;
 }
 
-static struct var_expand_parameter_value tmp_value;
 
 %}
 
@@ -315,8 +314,20 @@ math_list:
 	 | math
 	 ;
 
-math: operator number { i_zero(&tmp_value); tmp_value.num = $1; push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_INT, &tmp_value); i_zero(&tmp_value); tmp_value.num = $2; push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_INT, &tmp_value); push_function(state, "calculate"); }
-    | operator NAME { i_zero(&tmp_value); tmp_value.num = $1; push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_INT, &tmp_value); i_zero(&tmp_value); tmp_value.str = str_c($2); push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_VARIABLE, &tmp_value); push_function(state, "calculate"); }
+math: operator number {
+		struct var_expand_parameter_value op_val = { .num = $1 };
+		struct var_expand_parameter_value rhs_val = { .num = $2 };
+		push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_INT, &op_val);
+		push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_INT, &rhs_val);
+		push_function(state, "calculate");
+	}
+    | operator NAME {
+		struct var_expand_parameter_value op_val = { .num = $1 };
+		struct var_expand_parameter_value rhs_val = { .str = str_c($2) };
+		push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_INT, &op_val);
+		push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_VARIABLE, &rhs_val);
+		push_function(state, "calculate");
+	}
     ;
 
 number: MINUS NUMBER { str_insert($2, 0, "-"); if (str_to_intmax(str_c($2), &$$) < 0) { yyerror (&yylloc, state, YY_("Not a number")); YYERROR; }; }
@@ -345,12 +356,12 @@ argument_list: argument_list COMMA argument
 	     | argument
 	     ;
 
-argument : VALUE { i_zero(&tmp_value); tmp_value.str = str_c($1); push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_STRING, &tmp_value); }
-	 | NAME { i_zero(&tmp_value); tmp_value.str = str_c($1); push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_VARIABLE, &tmp_value); }
-	 | number { i_zero(&tmp_value); tmp_value.num = $1; push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_INT, &tmp_value); }
-	 | key EQ number { i_zero(&tmp_value); tmp_value.num = $3; push_named_argument(state, $1, VAR_EXPAND_PARAMETER_VALUE_TYPE_INT, &tmp_value); }
-	 | key EQ NAME { i_zero(&tmp_value); tmp_value.str = str_c($3); push_named_argument(state, $1, VAR_EXPAND_PARAMETER_VALUE_TYPE_VARIABLE, &tmp_value); }
-	 | key EQ VALUE { i_zero(&tmp_value); tmp_value.str = str_c($3); push_named_argument(state, $1, VAR_EXPAND_PARAMETER_VALUE_TYPE_STRING, &tmp_value); }
+argument : VALUE { struct var_expand_parameter_value val = { .str = str_c($1) }; push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_STRING, &val); }
+	 | NAME { struct var_expand_parameter_value val = { .str = str_c($1) }; push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_VARIABLE, &val); }
+	 | number { struct var_expand_parameter_value val = { .num = $1 }; push_argument(state, VAR_EXPAND_PARAMETER_VALUE_TYPE_INT, &val); }
+	 | key EQ number { struct var_expand_parameter_value val = { .num = $3 }; push_named_argument(state, $1, VAR_EXPAND_PARAMETER_VALUE_TYPE_INT, &val); }
+	 | key EQ NAME { struct var_expand_parameter_value val = { .str = str_c($3) }; push_named_argument(state, $1, VAR_EXPAND_PARAMETER_VALUE_TYPE_VARIABLE, &val); }
+	 | key EQ VALUE { struct var_expand_parameter_value val = { .str = str_c($3) }; push_named_argument(state, $1, VAR_EXPAND_PARAMETER_VALUE_TYPE_STRING, &val); }
 	 | error { return -1; }
 	 ;
 

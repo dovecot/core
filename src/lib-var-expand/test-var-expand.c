@@ -123,6 +123,10 @@ static void test_var_expand_builtin_filters(void) {
 			.ret = -1
 		},
 		{ .in = "%{\\", .out = "Premature program end", .ret = -1 },
+		{ .in = "%{\\}", .out = "Premature program end", .ret = -1 },
+		{ .in = "%{first @}", .out = "Premature program end", .ret = -1 },
+		{ .in = "%{first\n}", .out = "Premature program end", .ret = -1 },
+		{ .in = "%{literal('a\\\n'')}", .out = "Premature program end", .ret = -1 },
 		{ .in = "hello%{}world", .out = "helloworld", .ret = 0 },
 		/* basic lookup */
 		{ .in = "%{first}", .out = "hello", .ret = 0 },
@@ -199,6 +203,9 @@ static void test_var_expand_builtin_filters(void) {
 		{ .in = "%{hash(rounds=1000)}", .out = "hash: No algorithm as first parameter", .ret = -1 },
 		{ .in = "%{hash('md5',fail=1)}", .out = "hash: Unsupported key 'fail'", .ret = -1 },
 		{ .in = "%{md5(fail=1)}", .out = "md5: Unsupported key 'fail'", .ret = -1 },
+		{ .in = "%{first | sha256(rounds=0)}", .out = "sha256: Rounds out of bounds", .ret = -1 },
+		{ .in = "%{first | sha256(rounds=-1)}", .out = "sha256: Rounds out of bounds", .ret = -1 },
+		{ .in = "%{first | sha256(rounds=2147483648)}", .out = "sha256: Rounds out of bounds", .ret = -1 },
 		/* hexlify */
 		{ .in = "%{encoded | unhexlify | text}", .out = "hello", .ret = 0 },
 		{ .in = "%{encoded | unhexlify}", .out = "68656c6c6f", .ret = 0 },
@@ -228,6 +235,11 @@ static void test_var_expand_builtin_filters(void) {
 		/* weird syntax to avoid trigraph ignored */
 		{ .in = "%{literal('<<?""?""?>>') | base64(url=1)}", .out = "PDw_Pz8-Pg==", .ret = 0 },
 		{ .in = "%{literal('<<?""?""?>>') | base64(pad=0,url=1)}", .out = "PDw_Pz8-Pg", .ret = 0 },
+		{ .in = "%{first | base64(pad=0) | unbase64(pad=0) | text}", .out = "hello", .ret = 0 },
+		{ .in = "%{literal('aGVs bG8') | unbase64(pad=0) | text}", .out = "hello", .ret = 0 },
+		{ .in = "%{first | base64 | unbase64(pad=0) | text}", .out = "unbase64: Invalid base64 input", .ret = -1 },
+		{ .in = "%{first | base64(pad=0) | unbase64 | text}", .out = "unbase64: Invalid base64 input", .ret = -1 },
+		{ .in = "%{literal('!!!') | unbase64}", .out = "unbase64: Invalid base64 input", .ret = -1 },
 		/* truncate */
 		{ .in = "%{first | truncate(4)}", .out = "hell", .ret = 0 },
 		{ .in = "%{first | truncate(5)}", .out = "hello", .ret = 0 },
@@ -257,6 +269,9 @@ static void test_var_expand_builtin_filters(void) {
 		{ .in = "%{literal('a') | regexp('(a)|(b)', '\\\\2')}", .out = "regexp: requested value is not set", .ret = -1 },
 		{ .in = "%{literal('hello world') | regexp('(.*) (.*)', '\\\\3')}", .out = "regexp: unknown substring", .ret = -1 },
 #endif
+		{ .in = "%{first | regexp(123, 'b')}", .out = "regexp: 123 is not a string", .ret = -1 },
+		{ .in = "%{first | regexp('a', 123)}", .out = "regexp: 123 is not a string", .ret = -1 },
+		{ .in = "%{first | regexp(missing, 'b')}", .out = "regexp: Unknown variable 'missing'", .ret = -1 },
 		/* index */
 		{ .in = "%{user | index('@',0)}", .out = "user", .ret = 0 },
 		{ .in = "%{user | username}", .out = "user", .ret = 0 },
@@ -288,6 +303,10 @@ static void test_var_expand_builtin_filters(void) {
 		{ .in = "%{literal('1') | rfill(3)}", .out = "100", .ret = 0 },
 		{ .in = "%{literal('1') | lfill(3)}", .out = "001", .ret = 0 },
 		{ .in = "%{literal('1') | lfill(3, ' ')}", .out = "  1", .ret = 0 },
+		{ .in = "%{literal('12') | lfill(5, 'ab')}", .out = "abab12", .ret = 0 },
+		{ .in = "%{literal('12') | rfill(5, 'ab')}", .out = "12abab", .ret = 0 },
+		{ .in = "%{literal('1') | lfill(3, '')}", .out = "lfill: Filler cannot be empty", .ret = -1 },
+		{ .in = "%{literal('1') | rfill(3, '')}", .out = "rfill: Filler cannot be empty", .ret = -1 },
 		/* %8Mu */
 		{ .in = "%{first | md5 | hexlify(8)}", .out = "5d41402a", .ret = 0 },
 		/* %N */
@@ -303,6 +322,7 @@ static void test_var_expand_builtin_filters(void) {
 		{ .in = "%{first | md5 % 30 | hex(2) }", .out = "16", .ret = 0 },
 		{ .in = "%{first | md5 % 30 | hex(4) }", .out = "0016", .ret = 0 },
 		{ .in = "%{first | md5 % 30 | hex(-4) }", .out = "1600", .ret = 0 },
+		{ .in = "%{first | md5 | truncate(bogus=1) | concat('hello')}", .out = "hello", .ret = 0 },
 		{ .in = "%{\xce\xb8}", .out = "is theta", .ret = 0 },
 		{ .in = "%{\xff\xfe\xff}", .out = "Invalid UTF-8 string", .ret = -1 },
 		/* escape filter without escape_func */
@@ -338,6 +358,7 @@ static void test_var_expand_math(void) {
 		{ .in = "%{lookup(third) / 2}", .out = "2", .ret = 0 },
 		{ .in = "%{nan - 1}", .out = "Input is not a number", .ret = -1 },
 		{ .in = "%{literal('31') | unhexlify | text * 5}", .out = "5", .ret = 0 },
+		{ .in = "%{literal('35') | unhexlify + 1}", .out = "6", .ret = 0 },
 		{ .in = "%{literal('31') | unhex * 5}", .out = "245", .ret = 0 },
 		{ .in = "%{port % 5}", .out = "3", .ret = 0 },
 		{ .in = "%{port / 0}",
@@ -359,6 +380,23 @@ static void test_var_expand_math(void) {
 		  .out = "calculate: Modulo must be by positive integer",
 		  .ret = -1 },
 		{ .in = "%{third | sha256 % 0}", .out = "calculate: Binary modulo must be positive integer", .ret = -1 },
+		/* calculate operator / operand / overflow checks */
+		{ .in = "%{first | calculate(0)}", .out = "calculate: Missing right-hand side", .ret = -1 },
+		{ .in = "%{first | calculate(-1, 1)}", .out = "calculate: Invalid operator", .ret = -1 },
+		{ .in = "%{first | calculate(99, 1)}", .out = "calculate: Invalid operator", .ret = -1 },
+		{ .in = "%{literal('9223372036854775807') + 1}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-9223372036854775808') + -1}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-9223372036854775808') - 1}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('9223372036854775807') - -1}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('0') - -9223372036854775808}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-1') - -9223372036854775808}", .out = "9223372036854775807", .ret = 0 },
+		{ .in = "%{literal('9223372036854775807') * 2}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('2') * -9223372036854775808}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-9223372036854775808') * 2}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-9223372036854775808') * -1}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-1') * -9223372036854775808}", .out = "calculate: Integer overflow", .ret = -1 },
+		{ .in = "%{literal('-9223372036854775807') * -1}", .out = "9223372036854775807", .ret = 0 },
+		{ .in = "%{literal('-9223372036854775808') * 1}", .out = "-9223372036854775808", .ret = 0 },
 		/* multiple programs, first fails */
 		{ .in = "%{failure} %{port}", .out = "Unknown variable 'failure'", .ret = -1 },
 		/* second fails */
@@ -862,6 +900,10 @@ static void test_var_expand_escape(void)
 		{ .in = "%{feisty}", "'\\' OR \\'1\\'=\\'1'", .ret = 0 },
 		{ .in = "%{clean|safe} and %{feisty}", "hello world and '\\' OR \\'1\\'=\\'1'", .ret = 0 },
 		{ .in = "%{clean|safe|upper}", .out = "safe filter must be last in the filter chain", .ret = -1 },
+		{ .in = "%{safe}", .out = "safe: No value to mark as safe", .ret = -1 },
+		{ .in = "%{missing|safe}", .out = "Unknown variable 'missing'", .ret = -1 },
+		{ .in = "%{clean|safe('extra')}", .out = "safe: Too many positional parameters", .ret = -1 },
+		{ .in = "%{clean|safe(a=1)}", .out = "safe: Unsupported key 'a'", .ret = -1 },
 		/* escape filter */
 		{ .in = "%{clean | escape}", .out = "'\\'hello world\\''", .ret = 0 },
 		{ .in = "%{clean | escape | safe}", .out = "'hello world'", .ret = 0 },
@@ -1046,6 +1088,48 @@ static void test_var_expand_merge_tables(void)
 		else
 			test_assert(FALSE);
 	}
+
+	/* Merging tables must preserve and override .func callbacks. */
+	const struct var_expand_table func_a[] = {
+		{ .key = "dyn", .func = test_value },
+		{ .key = "override_to_val", .func = test_value },
+		{ .key = "override_to_func", .value = "static" },
+		VAR_EXPAND_TABLE_END
+	},
+	func_b[] = {
+		{ .key = "override_to_val", .value = "new_val" },
+		{ .key = "override_to_func", .func = test_value },
+		{ .key = "dyn2", .func = test_value },
+		VAR_EXPAND_TABLE_END
+	};
+	struct var_expand_table *func_merged =
+		var_expand_merge_tables(pool_datastack_create(), func_a, func_b);
+	test_assert(var_expand_table_get(func_merged, "dyn")->func == test_value);
+	test_assert(var_expand_table_get(func_merged, "override_to_val")->func == NULL);
+	test_assert_strcmp(var_expand_table_get(func_merged, "override_to_val")->value, "new_val");
+	test_assert(var_expand_table_get(func_merged, "override_to_func")->func == test_value);
+	test_assert(var_expand_table_get(func_merged, "override_to_func")->value == NULL);
+	test_assert(var_expand_table_get(func_merged, "dyn2")->func == test_value);
+
+	/* var_expand_clone_params() must handle NULL table/providers and
+	   preserve table .func callbacks. */
+	const struct var_expand_params src_null_prov = {
+		.table = func_a,
+		.providers = NULL,
+	};
+	struct var_expand_params *cloned =
+		var_expand_clone_params(pool_datastack_create(), &src_null_prov);
+	test_assert(cloned->providers == NULL);
+	test_assert(cloned->table != NULL);
+	test_assert(cloned->table[0].func == test_value);
+
+	const struct var_expand_params src_both_null = {
+		.table = NULL,
+		.providers = NULL,
+	};
+	cloned = var_expand_clone_params(pool_datastack_create(), &src_both_null);
+	test_assert(cloned->table == NULL);
+	test_assert(cloned->providers == NULL);
 
 	test_end();
 }
@@ -1318,9 +1402,25 @@ static void test_var_expand_export_import(void)
 			"\x02variable\x01\t\x01""calculate\x01\x01i\x01\x01\x01i"
 			"\xab\x7f\t\tvariable\x01\t"
 		},
+#if INTMAX_MAX == 9223372036854775807LL
+		{
+			"%{literal(9223372036854775807)}",
+			"\x02literal\x01\x01i\xab\xff\xff\xff\xff\xff\xff\xff\xff\x7f\t\t\t"
+		},
+		{
+			"%{literal(-9223372036854775808)}",
+			"\x02literal\x01\x01i\xad\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01\t\t\t"
+		},
+#endif
+		{
+			"%{this | truncate(bits=8)}",
+			"\x02this\x01\t\x01truncate\x01""bits\x01i\x09\t\tthis\x01\t"
+		},
 	};
 
 	string_t *dest = t_str_new(64);
+	string_t *dump_a = t_str_new(64);
+	string_t *dump_b = t_str_new(64);
 
 	string_t *result_a = t_str_new(64);
 	string_t *result_b = t_str_new(64);
@@ -1330,6 +1430,8 @@ static void test_var_expand_export_import(void)
 		const struct test_case *t = &test_cases[i];
 		struct var_expand_program *prog;
 		str_truncate(dest, 0);
+		str_truncate(dump_a, 0);
+		str_truncate(dump_b, 0);
 		str_truncate(result_a, 0);
 		str_truncate(result_b, 0);
 
@@ -1340,19 +1442,48 @@ static void test_var_expand_export_import(void)
 			i_error("var_expand_program_create(): %s", error);
 		if (var_expand_program_execute(result_a, prog, &params, &error) < 0)
 			i_error("var_expand_program_execute(a): %s", error);
-		var_expand_program_dump(prog, dest);
-		str_truncate(dest, 0);
+		var_expand_program_dump(prog, dump_a);
 		var_expand_program_export_append(dest, prog);
 		var_expand_program_free(&prog);
 		test_assert_strcmp_idx(str_c(dest), t->export, i);
 		if (var_expand_program_import(str_c(dest), &prog, &error) < 0)
 			i_error("var_expand_program_import(): %s", error);
+		test_assert_idx(var_expand_program_variables(prog) != NULL, i);
+		(void)var_expand_program_has_variable(prog, "nonexistent", FALSE);
 		if (var_expand_program_execute(result_b, prog, &params, &error) < 0)
 			i_error("var_expand_program_execute(b): %s", error);
 		test_assert_strcmp_idx(str_c(result_a), str_c(result_b), i);
-		str_truncate(dest, 0);
-		var_expand_program_dump(prog, dest);
+		var_expand_program_dump(prog, dump_b);
+		test_assert_strcmp_idx(str_c(dump_a), str_c(dump_b), i);
 		var_expand_program_free(&prog);
+	}
+
+	/* Imported named parameters must keep idx == -1 so filters reject
+	   unknown named keys instead of treating them as positional arg 0. */
+	{
+		struct var_expand_program *prog = NULL;
+		const char *error = NULL;
+		test_assert(var_expand_program_create("%{this | truncate(bogus=2)}",
+						      &prog, &error) == 0);
+		const char *exported = var_expand_program_export(prog);
+		var_expand_program_free(&prog);
+		test_assert(var_expand_program_import(exported, &prog, &error) == 0);
+		str_truncate(result_a, 0);
+		test_assert(var_expand_program_execute(result_a, prog, &params,
+						       &error) == -1);
+		test_assert(strstr(error, "Unsupported key 'bogus'") != NULL);
+		var_expand_program_free(&prog);
+	}
+
+	/* NUL byte in fast-path number must be rejected. */
+	{
+		static const char nul_num[] = "\x02literal\x01\x01i\x00\t\t\t";
+		struct var_expand_program *prog = NULL;
+		const char *error = NULL;
+		test_assert(var_expand_program_import_sized(nul_num,
+							    sizeof(nul_num) - 1,
+							    &prog, &error) == -1);
+		test_assert_strcmp(error, "Unknown number");
 	}
 
 	const struct test_case_err {
@@ -1366,14 +1497,32 @@ static void test_var_expand_export_import(void)
 		{ "\x02literal\x01text\x01", "Premature end of data" },
 		{ "\x02literal\x01\x01stext\t", "Missing end of string" },
 		{ "\x02literal\x01\x01i\xa1", "Too short number" },
+		{ "\x02literal\x01\x01i\xab\x80", "Unfinished number" },
 		{ "\x02literal\x01\x01i\xab\xf0\t", "Missing parameter end" },
 		{
 			"\x02literal\x01\x01i\xab\xf0\xf0\xf0\xf0\xf0\xf0\xf0\xf0\xf0\xf0",
 			"Unfinished number"
 		},
+		{
+			"\x02literal\x01\x01i\xab\x80\x80\x80\x80\x80\x80\x80\x80\x80",
+			"Unfinished number"
+		},
+		{
+			"\x02literal\x01\x01i\xab\x80\x80\x80\x80\x80\x80\x80\x80\x80\t\t\t",
+			"Number out of range"
+		},
+		{
+			"\x02literal\x01\x01i\xab\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01\t\t\t",
+			"Number out of range"
+		},
+		{
+			"\x02literal\x01\x01i\xad\x81\x80\x80\x80\x80\x80\x80\x80\x80\x01\t\t\t",
+			"Number out of range"
+		},
 		{ "\x02literal\x01\x01stext\r", "Missing parameter end" },
 		{ "\x02literal\x01\x01stext\r\t", "Missing statement end" },
 		{ "\x02literal\x01\x01stext\r\t\t", "Premature end of data" },
+		{ "\x02""a\x01\t\x01\t", "Premature end of data" },
 	};
 
 	for(size_t i = 0; i < N_ELEMENTS(test_cases_err); i++) {
@@ -1586,6 +1735,9 @@ static void test_var_expand_timestamp(void)
 		{ .key = "tslong", .value = "1749379200.1234567891" },
 		{ .key = "ms", .value = "1700000000500" },
 		{ .key = "ns", .value = "1749379200123456789" },
+		{ .key = "maxts", .value = "9223372036854775807" },
+		{ .key = "mints", .value = "-9223372036854775808" },
+		{ .key = "edgeyear", .value = "67768036191676799" },
 		{ .key = "word", .value = "hello" },
 		VAR_EXPAND_TABLE_END
 	};
@@ -1657,13 +1809,18 @@ static void test_var_expand_timestamp(void)
 		/* from_epoch feeds date */
 		{ .in = "%{ms | from_epoch('ms') | date('%Y-%m-%d %H:%M:%S')}",
 		  .out = "2023-11-14 22:13:20", .ret = 0 },
-		/* date errors */
+		/* date errors and edge cases */
+		{ .in = "%{ts | date('')}", .out = "", .ret = 0 },
 		{ .in = "%{ts | date}", .out = "date: Missing date format",
 		  .ret = -1 },
 		{ .in = "%{ts | date('%H', 'mars')}",
 		  .out = "Unsupported timezone 'mars' for 'date'", .ret = -1 },
 		{ .in = "%{date('%H')}", .out = "date: No value to format as date",
 		  .ret = -1 },
+		{ .in = "%{maxts | date('%Y')}",
+		  .out = "out of range", .ret = -1 },
+		{ .in = "%{mints | date('%Y', 'local')}",
+		  .out = "out of range", .ret = -1 },
 		/* chaining with other filters */
 		{ .in = "%{ts | date('%Y') | upper}", .out = "2025", .ret = 0 },
 		/* ISO 8601 / RFC 3339 formatting (UTC -> 'Z') */
@@ -1682,6 +1839,12 @@ static void test_var_expand_timestamp(void)
 		  .out = "Unsupported timezone 'mars' for 'iso8601'", .ret = -1 },
 		{ .in = "%{iso8601}",
 		  .out = "iso8601: No value to format as ISO 8601", .ret = -1 },
+		{ .in = "%{maxts | iso8601}",
+		  .out = "out of range", .ret = -1 },
+		{ .in = "%{mints | iso8601('local')}",
+		  .out = "out of range", .ret = -1 },
+		{ .in = "%{edgeyear | iso8601}",
+		  .out = "out of range", .ret = -1 },
 	};
 
 	const struct var_expand_params params = {
@@ -1732,6 +1895,13 @@ static void test_var_expand_to_string(void)
 		"%{test | func(a=1, b='2', c=t)}",
 		"%{hello | sha256 % 4}",
 		"%{hello % 4}",
+		"%{a + b}",
+		"%{a | calculate}",
+		"%{a | calculate(0)}",
+		"%{a | calculate(99, 1)}",
+		"%{a | calculate(0, 'str')}",
+		"%{a | calculate(0, 1, 2)}",
+		"%{calculate(0, 1)}",
 	};
 	for (size_t i = 0; i < N_ELEMENTS(test_cases); i++)
 		test_assert_program_equal_idx(test_cases[i], i);
