@@ -23,7 +23,7 @@
 #pragma GCC diagnostic push
 
 /* If we hit here, the program has prematurely ended */
-#define ECHO STMT_START { scanner_error(yyscanner, "Premature program end"); } STMT_END;
+#define ECHO return scanner_error(yyscanner, "Premature program end")
 
 /* ignore strict bool warnings in generated code */
 #ifdef HAVE_STRICT_BOOL

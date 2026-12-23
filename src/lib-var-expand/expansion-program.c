@@ -47,6 +47,8 @@ int var_expand_program_create(const char *str,
 		var_expand_parser_lex_init_extra(&state, &state.scanner);
 		/* 0 = OK, everything else = something went wrong */
 		ret = var_expand_parser_parse(&state);
+		if (ret == 0 && state.failed)
+			ret = -1;
 		state.error = t_strdup(state.error);
 	} T_END_PASS_STR_IF(ret != 0, &state.error);
 

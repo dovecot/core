@@ -286,6 +286,9 @@ static int var_expand_table_key_cmp(const char *key,
 static struct var_expand_table *
 var_expand_clone_table(pool_t pool, const struct var_expand_table *src)
 {
+	if (src == NULL)
+		return NULL;
+
 	size_t size = var_expand_table_size(src);
 	struct var_expand_table *new =
 		p_new(pool, struct var_expand_table, size + 1);
@@ -293,6 +296,7 @@ var_expand_clone_table(pool_t pool, const struct var_expand_table *src)
 	for (size_t i = 0; i < size; i++) {
 		new[i].key = p_strdup(pool, src[i].key);
 		new[i].value = p_strdup(pool, src[i].value);
+		new[i].func = src[i].func;
 	}
 	return new;
 }
@@ -310,6 +314,7 @@ var_expand_merge_tables(pool_t pool, const struct var_expand_table *a,
 			array_append_space(&table);
 		entry->value = p_strdup(pool, a[i].value);
 		entry->key = p_strdup(pool, a[i].key);
+		entry->func = a[i].func;
 	}
 	for (size_t i = 0; i < b_size; i++) {
 		/* check if it's there first */
@@ -318,12 +323,14 @@ var_expand_merge_tables(pool_t pool, const struct var_expand_table *a,
 						 var_expand_table_key_cmp);
 		if (entry != NULL) {
 			entry->value = p_strdup(pool, b[i].value);
+			entry->func = b[i].func;
 			continue;
 		}
 
 		entry = array_append_space(&table);
 		entry->value = p_strdup(pool, b[i].value);
 		entry->key = p_strdup(pool, b[i].key);
+		entry->func = b[i].func;
 	}
 	array_append_zero(&table);
 	return array_front_modifiable(&table);
@@ -332,6 +339,9 @@ var_expand_merge_tables(pool_t pool, const struct var_expand_table *a,
 static struct var_expand_provider *
 var_expand_clone_providers(pool_t pool, const struct var_expand_provider *src)
 {
+	if (src == NULL)
+		return NULL;
+
 	size_t size = 0;
 
 	while (src[size].key != NULL)
@@ -366,9 +376,13 @@ void var_expand_state_set_transfer_data(struct var_expand_state *state,
 					const void *value, size_t len)
 {
 	/* Ensure we are not using value from transfer data */
-	i_assert((const char *)value < (const char *)state->transfer->data ||
-		 (const char *)value > (const char *)state->transfer->data +
-						     state->transfer->used);
+	if (len > 0 && state->transfer->used > 0) {
+		uintptr_t val_start = (uintptr_t)value;
+		uintptr_t buf_start = (uintptr_t)state->transfer->data;
+		uintptr_t buf_end = buf_start + state->transfer->used;
+		i_assert(val_start >= buf_end ||
+			 (val_start < buf_start && len <= buf_start - val_start));
+	}
 	str_truncate(state->transfer, 0);
 	str_append_data(state->transfer, value, len);
 	state->transfer_set = TRUE;
@@ -396,6 +410,7 @@ void var_expand_state_unset_transfer(struct var_expand_state *state)
 {
 	str_truncate(state->transfer, 0);
 	state->transfer_safe = FALSE;
+	state->transfer_binary = FALSE;
 	state->transfer_set = FALSE;
 }
 

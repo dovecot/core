@@ -123,6 +123,10 @@ static void test_var_expand_builtin_filters(void) {
 			.ret = -1
 		},
 		{ .in = "%{\\", .out = "Premature program end", .ret = -1 },
+		{ .in = "%{\\}", .out = "Premature program end", .ret = -1 },
+		{ .in = "%{first @}", .out = "Premature program end", .ret = -1 },
+		{ .in = "%{first\n}", .out = "Premature program end", .ret = -1 },
+		{ .in = "%{literal('a\\\n'')}", .out = "Premature program end", .ret = -1 },
 		{ .in = "hello%{}world", .out = "helloworld", .ret = 0 },
 		/* basic lookup */
 		{ .in = "%{first}", .out = "hello", .ret = 0 },
@@ -318,6 +322,7 @@ static void test_var_expand_builtin_filters(void) {
 		{ .in = "%{first | md5 % 30 | hex(2) }", .out = "16", .ret = 0 },
 		{ .in = "%{first | md5 % 30 | hex(4) }", .out = "0016", .ret = 0 },
 		{ .in = "%{first | md5 % 30 | hex(-4) }", .out = "1600", .ret = 0 },
+		{ .in = "%{first | md5 | truncate(bogus=1) | concat('hello')}", .out = "hello", .ret = 0 },
 		{ .in = "%{\xce\xb8}", .out = "is theta", .ret = 0 },
 		{ .in = "%{\xff\xfe\xff}", .out = "Invalid UTF-8 string", .ret = -1 },
 		/* escape filter without escape_func */
@@ -353,6 +358,7 @@ static void test_var_expand_math(void) {
 		{ .in = "%{lookup(third) / 2}", .out = "2", .ret = 0 },
 		{ .in = "%{nan - 1}", .out = "Input is not a number", .ret = -1 },
 		{ .in = "%{literal('31') | unhexlify | text * 5}", .out = "5", .ret = 0 },
+		{ .in = "%{literal('35') | unhexlify + 1}", .out = "6", .ret = 0 },
 		{ .in = "%{literal('31') | unhex * 5}", .out = "245", .ret = 0 },
 		{ .in = "%{port % 5}", .out = "3", .ret = 0 },
 		{ .in = "%{port / 0}",
@@ -1082,6 +1088,48 @@ static void test_var_expand_merge_tables(void)
 		else
 			test_assert(FALSE);
 	}
+
+	/* Merging tables must preserve and override .func callbacks. */
+	const struct var_expand_table func_a[] = {
+		{ .key = "dyn", .func = test_value },
+		{ .key = "override_to_val", .func = test_value },
+		{ .key = "override_to_func", .value = "static" },
+		VAR_EXPAND_TABLE_END
+	},
+	func_b[] = {
+		{ .key = "override_to_val", .value = "new_val" },
+		{ .key = "override_to_func", .func = test_value },
+		{ .key = "dyn2", .func = test_value },
+		VAR_EXPAND_TABLE_END
+	};
+	struct var_expand_table *func_merged =
+		var_expand_merge_tables(pool_datastack_create(), func_a, func_b);
+	test_assert(var_expand_table_get(func_merged, "dyn")->func == test_value);
+	test_assert(var_expand_table_get(func_merged, "override_to_val")->func == NULL);
+	test_assert_strcmp(var_expand_table_get(func_merged, "override_to_val")->value, "new_val");
+	test_assert(var_expand_table_get(func_merged, "override_to_func")->func == test_value);
+	test_assert(var_expand_table_get(func_merged, "override_to_func")->value == NULL);
+	test_assert(var_expand_table_get(func_merged, "dyn2")->func == test_value);
+
+	/* var_expand_clone_params() must handle NULL table/providers and
+	   preserve table .func callbacks. */
+	const struct var_expand_params src_null_prov = {
+		.table = func_a,
+		.providers = NULL,
+	};
+	struct var_expand_params *cloned =
+		var_expand_clone_params(pool_datastack_create(), &src_null_prov);
+	test_assert(cloned->providers == NULL);
+	test_assert(cloned->table != NULL);
+	test_assert(cloned->table[0].func == test_value);
+
+	const struct var_expand_params src_both_null = {
+		.table = NULL,
+		.providers = NULL,
+	};
+	cloned = var_expand_clone_params(pool_datastack_create(), &src_both_null);
+	test_assert(cloned->table == NULL);
+	test_assert(cloned->providers == NULL);
 
 	test_end();
 }
