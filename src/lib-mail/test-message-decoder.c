@@ -773,6 +773,215 @@ static void test_message_decoder_charset_mime_part_change(void)
 	test_end();
 }
 
+static void test_message_decoder_edge_cases(void)
+{
+	struct message_decoder_context *ctx;
+	struct message_part part;
+	struct message_header_line hdr;
+	struct message_block input, output;
+
+	test_begin("message decoder edge cases");
+
+	/* 1. set_return_binary() before any block must not dereference NULL */
+	ctx = message_decoder_init(NULL, 0);
+	message_decoder_set_return_binary(ctx, TRUE);
+	message_decoder_set_return_binary(ctx, FALSE);
+	message_decoder_set_return_binary(ctx, TRUE);
+
+	i_zero(&part);
+	i_zero(&input);
+	input.part = &part;
+	/* Non-UTF-8 raw bytes passed through unchanged in binary mode */
+	input.data = (const unsigned char *)"\xff\xfe\x00\x01";
+	input.size = 4;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, 4);
+	test_assert(memcmp(output.data, "\xff\xfe\x00\x01", 4) == 0);
+	message_decoder_deinit(&ctx);
+	/* NULL-safe deinit */
+	message_decoder_deinit(&ctx);
+
+	/* 2. Body block without prior EOH must lazily initialize charset_trans */
+	ctx = message_decoder_init(NULL, 0);
+	i_zero(&part);
+	i_zero(&input);
+	input.part = &part;
+	input.data = (const unsigned char *)"hello";
+	input.size = 5;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, 5);
+	test_assert(memcmp(output.data, "hello", 5) == 0);
+	message_decoder_deinit(&ctx);
+
+	/* 3. Empty decoded chunk (QP soft line break) while pending bytes exist */
+	ctx = message_decoder_init(NULL, 0);
+	i_zero(&part);
+	i_zero(&input);
+	i_zero(&hdr);
+	input.part = &part;
+	hdr.name = "Content-Transfer-Encoding";
+	hdr.name_len = strlen(hdr.name);
+	hdr.full_value = (const unsigned char *)"quoted-printable";
+	hdr.full_value_len = strlen((const char *)hdr.full_value);
+	input.hdr = &hdr;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+
+	/* EOH */
+	input.hdr = NULL;
+	input.size = 0;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+
+	/* First byte of 2-byte UTF-8 sequence */
+	input.data = (const unsigned char *)"=C3";
+	input.size = 3;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, 0);
+
+	/* Soft line break yields 0 decoded bytes while translation_size > 0 */
+	input.data = (const unsigned char *)"=\r\n";
+	input.size = 3;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, 0);
+
+	/* Second byte completes \xC3\xA4 */
+	input.data = (const unsigned char *)"=A4";
+	input.size = 3;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, 2);
+	test_assert(memcmp(output.data, "\xc3\xa4", 2) == 0);
+
+	message_decoder_deinit(&ctx);
+
+	/* 4. Part transition without EOH: text/ISO-8859-1 -> binary part must
+	   not reuse stale charset_trans from Part 1 */
+	struct message_part part1, part2;
+	ctx = message_decoder_init(NULL, MESSAGE_DECODER_FLAG_RETURN_BINARY);
+	i_zero(&part1);
+	i_zero(&part2);
+	part1.flags = MESSAGE_PART_FLAG_TEXT;
+	part2.flags = 0;
+
+	i_zero(&input);
+	i_zero(&hdr);
+	input.part = &part1;
+	hdr.name = "Content-Type";
+	hdr.name_len = strlen(hdr.name);
+	hdr.full_value = (const unsigned char *)"text/plain; charset=ISO-8859-1";
+	hdr.full_value_len = strlen((const char *)hdr.full_value);
+	input.hdr = &hdr;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+
+	/* Part 1 EOH */
+	input.hdr = NULL;
+	input.size = 0;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+
+	/* Part 1 body: ISO-8859-1 0xe4 -> UTF-8 0xc3 0xa4 */
+	input.data = (const unsigned char *)"\xe4";
+	input.size = 1;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, 2);
+	test_assert(memcmp(output.data, "\xc3\xa4", 2) == 0);
+
+	/* Part 2 body directly without EOH: must return raw binary bytes */
+	input.part = &part2;
+	input.hdr = NULL;
+	input.data = (const unsigned char *)"\xff\xfe";
+	input.size = 2;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, 2);
+	test_assert(memcmp(output.data, "\xff\xfe", 2) == 0);
+	message_decoder_deinit(&ctx);
+
+	/* 5. Part transition without EOH: text/ISO-8859-1 -> text/default UTF-8
+	   must re-initialize charset_trans to UTF-8 rather than stale ISO-8859-1 */
+	ctx = message_decoder_init(NULL, 0);
+	i_zero(&part1);
+	i_zero(&part2);
+	part1.flags = MESSAGE_PART_FLAG_TEXT;
+	part2.flags = MESSAGE_PART_FLAG_TEXT;
+
+	i_zero(&input);
+	i_zero(&hdr);
+	input.part = &part1;
+	hdr.name = "Content-Type";
+	hdr.name_len = strlen(hdr.name);
+	hdr.full_value = (const unsigned char *)"text/plain; charset=ISO-8859-1";
+	hdr.full_value_len = strlen((const char *)hdr.full_value);
+	input.hdr = &hdr;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+
+	/* Part 1 EOH */
+	input.hdr = NULL;
+	input.size = 0;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+
+	/* Part 1 body: ISO-8859-1 0xe4 -> UTF-8 0xc3 0xa4 */
+	input.data = (const unsigned char *)"\xe4";
+	input.size = 1;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, 2);
+	test_assert(memcmp(output.data, "\xc3\xa4", 2) == 0);
+
+	/* Part 2 body directly without EOH: default UTF-8 keeps \xc3\xa4 intact
+	   and replaces invalid \xe4 before ASCII '!' with U+FFFD (stale
+	   ISO-8859-1 would decode \xe4! as \xc3\xa4!). */
+	input.part = &part2;
+	input.hdr = NULL;
+	input.data = (const unsigned char *)"\xc3\xa4";
+	input.size = 2;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, 2);
+	test_assert(memcmp(output.data, "\xc3\xa4", 2) == 0);
+
+	input.data = (const unsigned char *)"\xe4!";
+	input.size = 2;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, UNICODE_REPLACEMENT_CHAR_UTF8_LEN + 1);
+	test_assert(memcmp(output.data, UNICODE_REPLACEMENT_CHAR_UTF8"!",
+			   output.size) == 0);
+	message_decoder_deinit(&ctx);
+
+	/* 6. First body block with input.part == NULL and no prior EOH,
+	   followed by toggling set_return_binary() in both directions */
+	ctx = message_decoder_init(NULL, MESSAGE_DECODER_FLAG_RETURN_BINARY);
+	i_zero(&input);
+	input.part = NULL;
+	input.data = (const unsigned char *)"\xff\xfe";
+	input.size = 2;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, 2);
+	test_assert(memcmp(output.data, "\xff\xfe", 2) == 0);
+
+	message_decoder_set_return_binary(ctx, FALSE);
+	input.data = (const unsigned char *)"\xff";
+	input.size = 1;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, UNICODE_REPLACEMENT_CHAR_UTF8_LEN);
+	test_assert(memcmp(output.data, UNICODE_REPLACEMENT_CHAR_UTF8,
+			   output.size) == 0);
+	message_decoder_deinit(&ctx);
+
+	ctx = message_decoder_init(NULL, 0);
+	i_zero(&input);
+	input.part = NULL;
+	input.data = (const unsigned char *)"hello";
+	input.size = 5;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, 5);
+	test_assert(memcmp(output.data, "hello", 5) == 0);
+
+	message_decoder_set_return_binary(ctx, TRUE);
+	input.data = (const unsigned char *)"\xff\xfe";
+	input.size = 2;
+	test_assert(message_decoder_decode_next_block(ctx, &input, &output));
+	test_assert_cmp(output.size, ==, 2);
+	test_assert(memcmp(output.data, "\xff\xfe", 2) == 0);
+	message_decoder_deinit(&ctx);
+
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -787,6 +996,7 @@ int main(void)
 		test_message_decoder_invalid_content_transfer_encoding,
 		test_message_decoder_charset,
 		test_message_decoder_charset_mime_part_change,
+		test_message_decoder_edge_cases,
 		NULL
 	};
 	return test_run(test_functions);
