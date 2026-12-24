@@ -1505,10 +1505,7 @@ static void test_var_expand_generate(void)
 static const char *
 t_program_variables(const struct var_expand_program *prog)
 {
-	const char *const *variables = var_expand_program_variables(prog);
-
-	/* an imported program has no list at all, if it was empty */
-	return variables == NULL ? "" : t_strarray_join(variables, " ");
+	return t_strarray_join(var_expand_program_variables(prog), " ");
 }
 
 static void test_var_expand_export_import(void)
@@ -1739,6 +1736,26 @@ static void test_var_expand_export_import(void)
 		var_expand_program_free(&prog);
 	}
 
+	/* looking up a variable from a program without any variables */
+	static const char *const no_variables_tests[] = {
+		"\x01""abc\r",
+		"\x02literal\x01\x01sabc\r\t\t\t",
+	};
+	for (size_t i = 0; i < N_ELEMENTS(no_variables_tests); i++) {
+		struct var_expand_program *prog;
+		const char *error;
+
+		if (var_expand_program_import(no_variables_tests[i],
+					      &prog, &error) < 0) {
+			test_assert_failed_idx(error, __FILE__, __LINE__, i);
+			continue;
+		}
+		test_assert_idx(var_expand_program_variables(prog) != NULL, i);
+		test_assert_idx(!var_expand_program_has_variable(prog, "abc",
+								 FALSE), i);
+		var_expand_program_free(&prog);
+	}
+
 	const struct test_case_err {
 		const char *input;
 		const char *error;
@@ -1798,6 +1815,16 @@ static void test_var_expand_export_import(void)
 
 		test_assert_strcmp_idx(error, t->error, i);
 	}
+
+	/* the variables are attached only to the first created program */
+	struct var_expand_program *prog;
+	const char *error;
+
+	if (var_expand_program_create("%{this}%{a}", &prog, &error) < 0)
+		i_fatal("var_expand_program_create(): %s", error);
+	test_assert(var_expand_program_has_variable(prog, "a", FALSE));
+	test_assert(!var_expand_program_has_variable(prog->next, "a", FALSE));
+	var_expand_program_free(&prog);
 
 	test_end();
 }

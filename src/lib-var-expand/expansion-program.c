@@ -16,6 +16,7 @@ extern void var_expand_parser_lex_init_extra(void*, void*);
 
 static const struct var_expand_params empty_params = {
 };
+static const char *const empty_variables[] = { NULL };
 
 int var_expand_program_create(const char *str,
 			      struct var_expand_program **program_r,
@@ -238,8 +239,10 @@ var_expand_program_variables(const struct var_expand_program *program)
 bool var_expand_program_has_variable(const struct var_expand_program *program,
 				     const char *variable, bool first_program_only)
 {
-	if (!first_program_only)
-		return str_array_find(var_expand_program_variables(program), variable);
+	if (!first_program_only) {
+		const char *const *vars = var_expand_program_variables(program);
+		return vars != NULL && str_array_find(vars, variable);
+	}
 
 	const struct var_expand_statement *stmt = program->first;
 	if (stmt == NULL)
@@ -809,6 +812,8 @@ static int var_expand_program_import_one(const char **_data, size_t *_size,
 	size_t size = *_size;
 	const char *value;
 	int ret;
+
+	program->variables = empty_variables;
 
 	/* Only literal */
 	if (*data == '\1') {
