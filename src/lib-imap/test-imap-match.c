@@ -248,6 +248,53 @@ static void test_imap_match_multibyte(void)
 	test_end();
 }
 
+static void test_imap_match_large_grapheme_cluster(void)
+{
+	/* A single grapheme cluster larger than UINT16_MAX bytes (e.g. a base
+	   character followed by 32768 combining diacritical marks) must not
+	   abort in imap_match_compile(). */
+	pool_t pool = pool_alloconly_create("imap match large gc", 1024);
+	string_t *pat = str_new(pool, 65537 + 1);
+	struct imap_match_glob *glob;
+
+	test_begin("imap match large grapheme cluster");
+	str_append_c(pat, 'a');
+	for (unsigned int i = 0; i < 32768; i++)
+		str_append(pat, "\xcc\x80");
+	test_assert(str_len(pat) > UINT16_MAX);
+
+	glob = imap_match_init(pool, str_c(pat), FALSE, '/');
+	test_assert(imap_match(glob, str_c(pat)) == IMAP_MATCH_YES);
+	test_assert(imap_match(glob, "a") == IMAP_MATCH_NO);
+
+	pool_unref(&pool);
+	test_end();
+}
+
+static void test_imap_match_flat_namespace(void)
+{
+	/* With separator == '\0' (flat namespace), a partial prefix of "INBOX"
+	   such as "in" cannot match "INBOX" and must not match *p == separator
+	   against the NUL terminator. */
+	pool_t pool = pool_alloconly_create("imap match flat ns", 1024);
+	struct imap_match_glob *glob;
+
+	test_begin("imap match flat namespace inboxcase");
+	glob = imap_match_init(pool, "in", TRUE, '\0');
+	test_assert(imap_match_globs_equal(
+		glob, imap_match_init(pool, "in", FALSE, '\0')));
+	test_assert(imap_match(glob, "INBOX") == IMAP_MATCH_NO);
+
+	glob = imap_match_init(pool, "inbox", TRUE, '\0');
+	test_assert(!imap_match_globs_equal(
+		glob, imap_match_init(pool, "inbox", FALSE, '\0')));
+	test_assert(imap_match(glob, "INBOX") == IMAP_MATCH_YES);
+	test_assert(imap_match(glob, "iNbOx") == IMAP_MATCH_YES);
+
+	pool_unref(&pool);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -256,6 +303,8 @@ int main(void)
 		test_imap_match_globs_equal,
 		test_imap_match_utf8,
 		test_imap_match_multibyte,
+		test_imap_match_large_grapheme_cluster,
+		test_imap_match_flat_namespace,
 		NULL
 	};
 	return test_run(test_functions);

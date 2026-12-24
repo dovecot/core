@@ -80,16 +80,42 @@ static const char *imap_parse_date_internal(const char *str, struct tm *tm)
 	return str;
 }
 
+#define IMAP_DATE_MIN_YEAR 0
+#define IMAP_DATE_MAX_YEAR 9999
+#define IMAP_MAX_TIMEZONE_OFFSET (99*60 + 59)
+
+static bool tm_is_valid_calendar(const struct tm *tm)
+{
+	static const int days_in_month[12] = {
+		31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
+	};
+	int year, max_mday;
+
+	if (tm->tm_mon < 0 || tm->tm_mon > 11)
+		return FALSE;
+	if (tm->tm_hour < 0 || tm->tm_hour > 23 ||
+	    tm->tm_min < 0 || tm->tm_min > 59 ||
+	    tm->tm_sec < 0 || tm->tm_sec > 60)
+		return FALSE;
+
+	if (tm->tm_year < IMAP_DATE_MIN_YEAR - 1900 ||
+	    tm->tm_year > IMAP_DATE_MAX_YEAR - 1900)
+		return FALSE;
+	year = tm->tm_year + 1900;
+	max_mday = days_in_month[tm->tm_mon];
+	if (tm->tm_mon == 1 &&
+	    (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)))
+		max_mday = 29;
+	return tm->tm_mday >= 1 && tm->tm_mday <= max_mday;
+}
+
 static bool tm_is_too_large(const struct tm *tm, time_t *max_time_r)
 {
-	static struct tm max_tm = { 0, };
-	static bool have_max_tm = FALSE;
+	struct tm max_tm;
 	time_t max_time = time_max_safe_value();
 
-	if (!have_max_tm) {
-		max_tm = *gmtime(&max_time);
-		have_max_tm = TRUE;
-	}
+	if (gmtime_r(&max_time, &max_tm) == NULL)
+		return FALSE;
 	*max_time_r = max_time;
 
 	if (tm->tm_year != max_tm.tm_year)
@@ -109,16 +135,27 @@ static bool tm_is_too_large(const struct tm *tm, time_t *max_time_r)
 
 static int imap_mktime(struct tm *tm, time_t *time_r)
 {
+	if (!tm_is_valid_calendar(tm))
+		return -1;
+
+	/* 1969-12-31 23:59:59 UTC legitimately converts to (time_t)-1, which
+	   collides with utc_mktime()'s error sentinel. */
+	if (tm->tm_year == 69 && tm->tm_mon == 11 && tm->tm_mday == 31 &&
+	    tm->tm_hour == 23 && tm->tm_min == 59 &&
+	    (tm->tm_sec == 59 || tm->tm_sec == 60)) {
+		*time_r = (time_t)-1;
+		return 1;
+	}
+
 	*time_r = utc_mktime(tm);
 	if (*time_r != (time_t)-1)
 		return 1;
 
-	/* the date is outside valid range for time_t. it might still be
-	   technically valid though, so try to handle this case.
-	   with 64bit time_t the full 0..9999 year range is valid. */
-	if (tm->tm_year <= 100) {
-		/* too old. time_t can be signed or unsigned, handle
-		   both cases. */
+	/* The date is a valid calendar date, but outside the representable
+	   range for time_t. With 64-bit time_t the full 0000..9999 year range
+	   is valid. */
+	if (tm->tm_year < 70) {
+		/* too old */
 		*time_r = INT_MIN;
 		return 0;
 	} else if (tm_is_too_large(tm, time_r)) {
@@ -189,9 +226,39 @@ bool imap_parse_datetime(const char *str, time_t *timestamp_r,
 	return ret >= 0;
 }
 
+static void imap_saturate_tm(struct tm *tm_r, bool overflow_high)
+{
+	i_zero(tm_r);
+	if (overflow_high) {
+		tm_r->tm_year = IMAP_DATE_MAX_YEAR - 1900;
+		tm_r->tm_mon = 11;
+		tm_r->tm_mday = 31;
+		tm_r->tm_hour = 23;
+		tm_r->tm_min = 59;
+		tm_r->tm_sec = 59;
+	} else {
+		tm_r->tm_year = IMAP_DATE_MIN_YEAR - 1900;
+		tm_r->tm_mon = 0;
+		tm_r->tm_mday = 1;
+	}
+}
+
+static bool imap_tm_in_range(const struct tm *tm)
+{
+	return tm->tm_year >= IMAP_DATE_MIN_YEAR - 1900 &&
+	       tm->tm_year <= IMAP_DATE_MAX_YEAR - 1900 &&
+	       tm->tm_mon >= 0 && tm->tm_mon < 12 &&
+	       tm->tm_mday >= 1 && tm->tm_mday <= 31 &&
+	       tm->tm_hour >= 0 && tm->tm_hour <= 23 &&
+	       tm->tm_min >= 0 && tm->tm_min <= 59 &&
+	       tm->tm_sec >= 0 && tm->tm_sec <= 60;
+}
+
 static void imap_to_date_tm(char buf[11], const struct tm *tm)
 {
 	int year;
+
+	i_assert(imap_tm_in_range(tm));
 
 	/* dd-mon- */
 	buf[0] = (tm->tm_mday / 10) + '0';
@@ -211,6 +278,7 @@ static void imap_to_date_tm(char buf[11], const struct tm *tm)
 static const char *
 imap_to_datetime_tm(const struct tm *tm, int timezone_offset)
 {
+	unsigned int tz_abs;
 	char *buf;
 
 	/* @UNSAFE: but faster than t_strdup_printf() call.. */
@@ -230,56 +298,85 @@ imap_to_datetime_tm(const struct tm *tm, int timezone_offset)
 	buf[20] = ' ';
 
 	/* timezone */
-	if (timezone_offset >= 0)
+	if (timezone_offset >= 0) {
 		buf[21] = '+';
-	else {
+		tz_abs = (unsigned int)timezone_offset;
+	} else {
 		buf[21] = '-';
-		timezone_offset = -timezone_offset;
+		tz_abs = 0U - (unsigned int)timezone_offset;
 	}
-	buf[22] = (timezone_offset / 600) + '0';
-	buf[23] = ((timezone_offset / 60) % 10) + '0';
-	buf[24] = ((timezone_offset % 60) / 10) + '0';
-	buf[25] = (timezone_offset % 10) + '0';
+	if (tz_abs > IMAP_MAX_TIMEZONE_OFFSET)
+		tz_abs = IMAP_MAX_TIMEZONE_OFFSET;
+	buf[22] = (tz_abs / 600) + '0';
+	buf[23] = ((tz_abs / 60) % 10) + '0';
+	buf[24] = ((tz_abs % 60) / 10) + '0';
+	buf[25] = (tz_abs % 10) + '0';
 	buf[26] = '\0';
 
 	return buf;
 }
 
+static void imap_localtime(time_t timestamp, struct tm *tm_r,
+			   int *timezone_offset_r)
+{
+	if (localtime_r(&timestamp, tm_r) == NULL || !imap_tm_in_range(tm_r)) {
+		imap_saturate_tm(tm_r, timestamp >= 0);
+		if (timezone_offset_r != NULL)
+			*timezone_offset_r = 0;
+	} else if (timezone_offset_r != NULL) {
+		*timezone_offset_r = utc_offset(tm_r, timestamp);
+	}
+}
+
 const char *imap_to_datetime(time_t timestamp)
 {
-	struct tm *tm;
+	struct tm tm;
 	int timezone_offset;
 
-	tm = localtime(&timestamp);
-	timezone_offset = utc_offset(tm, timestamp);
-	return imap_to_datetime_tm(tm, timezone_offset);
+	imap_localtime(timestamp, &tm, &timezone_offset);
+	return imap_to_datetime_tm(&tm, timezone_offset);
 }
 
 const char *imap_to_datetime_tz(time_t timestamp, int timezone_offset)
 {
-	const struct tm *tm;
+	struct tm tm;
 	time_t adjusted;
 
+	if (timezone_offset > IMAP_MAX_TIMEZONE_OFFSET)
+		timezone_offset = IMAP_MAX_TIMEZONE_OFFSET;
+	else if (timezone_offset < -IMAP_MAX_TIMEZONE_OFFSET)
+		timezone_offset = -IMAP_MAX_TIMEZONE_OFFSET;
+
 	if (time_add_secs(timestamp, (int64_t)timezone_offset * 60,
-			   &adjusted) < 0) {
+			  &adjusted) < 0) {
 		/* doesn't fit in time_t; saturate since this function has
 		   no error-return path */
-		adjusted = timezone_offset >= 0 ? time_max_safe_value() : 0;
+		time_t max_safe = time_max_safe_value();
+		bool overflow_high;
+
+		if (timestamp > max_safe)
+			overflow_high = TRUE;
+		else if (timestamp < -max_safe)
+			overflow_high = FALSE;
+		else
+			overflow_high = (timezone_offset >= 0);
+		imap_saturate_tm(&tm, overflow_high);
+	} else if (gmtime_r(&adjusted, &tm) == NULL || !imap_tm_in_range(&tm)) {
+		imap_saturate_tm(&tm, adjusted >= 0);
 	}
 
-	tm = gmtime(&adjusted);
-	return imap_to_datetime_tm(tm, timezone_offset);
+	return imap_to_datetime_tm(&tm, timezone_offset);
 }
 
 bool imap_to_date(time_t timestamp, const char **str_r)
 {
-	const struct tm *tm;
+	struct tm tm;
 	char *buf;
 
-	tm = localtime(&timestamp);
+	imap_localtime(timestamp, &tm, NULL);
 
 	buf = t_malloc0(12);
-	imap_to_date_tm(buf, tm);
+	imap_to_date_tm(buf, &tm);
 	*str_r = buf;
-	return tm->tm_hour == 0 && tm->tm_min == 0 && tm->tm_sec == 0;
+	return tm.tm_hour == 0 && tm.tm_min == 0 && tm.tm_sec == 0;
 }

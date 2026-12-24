@@ -233,6 +233,11 @@ static void test_imap_parser_read_literal(void)
 		TEST_CASE("~{6+}\nhell\xc3\xa5\n", 6, IMAP_PARSE_FLAG_LITERAL8, 1),
 		TEST_CASE("{6+}\nhello", 0, 0, -2),
 		TEST_CASE("{6+}\nhello\n", 0, 0, -1),
+		TEST_CASE("{}\r\n\r\n", 0, 0, -1),
+		TEST_CASE("{+}\r\n\r\n", 0, 0, -1),
+		TEST_CASE("{+0}\r\n\r\n", 0, 0, -1),
+		TEST_CASE("~{}\r\n\r\n", 0, IMAP_PARSE_FLAG_LITERAL8, -1),
+		TEST_CASE("~{+}\r\n\r\n", 0, IMAP_PARSE_FLAG_LITERAL8, -1),
 	};
 
 	for (size_t i = 0; i < N_ELEMENTS(tests); i++) {
@@ -384,6 +389,118 @@ static void test_imap_arg_get_list_empty(void)
 	test_end();
 }
 
+static void test_imap_parser_quoted_nul(void)
+{
+	static const unsigned char input_escaped[] = "\"foo\\\0bar\"\n";
+	static const unsigned char input_plain[] = "\"foo\0bar\"\n";
+	const struct {
+		const unsigned char *data;
+		size_t size;
+		enum imap_parser_flags flags;
+	} tests[] = {
+		{ input_plain, sizeof(input_plain) - 1, 0 },
+		{ input_escaped, sizeof(input_escaped) - 1, 0 },
+		{ input_escaped, sizeof(input_escaped) - 1,
+		  IMAP_PARSE_FLAG_NO_UNESCAPE },
+	};
+
+	test_begin("imap parser quoted-string NUL rejection");
+	for (size_t i = 0; i < N_ELEMENTS(tests); i++) {
+		/* Test both whole-buffer and chunk-split reads (including
+		   splitting right after the backslash). */
+		for (size_t split = 0; split <= tests[i].size; split++) {
+			struct istream *input = test_istream_create_data(
+				tests[i].data, tests[i].size);
+			struct imap_parser *parser =
+				imap_parser_create(input, NULL, 1024, NULL);
+			const struct imap_arg *args;
+			enum imap_parser_error err;
+			int ret = -2;
+
+			for (size_t size = split;
+			     size <= tests[i].size && ret == -2;
+			     size = size == split ? tests[i].size : tests[i].size + 1) {
+				test_istream_set_size(input, size);
+				(void)i_stream_read(input);
+				ret = imap_parser_read_args(
+					parser, 0, tests[i].flags, &args);
+			}
+			test_assert_cmp_idx(ret, ==, -1, i * 100 + split);
+			test_assert_strcmp_idx(
+				imap_parser_get_error(parser, &err),
+				"NULs not allowed in strings", i * 100 + split);
+			test_assert_idx(err == IMAP_PARSE_ERROR_BAD_SYNTAX,
+					i * 100 + split);
+
+			imap_parser_unref(&parser);
+			i_stream_destroy(&input);
+		}
+	}
+	test_end();
+}
+
+static void test_imap_parser_finish_line(void)
+{
+	const struct {
+		const char *input;
+		unsigned int count;
+		enum imap_parser_flags flags;
+		int ret;
+		const char *expected_last;
+		const char *error;
+	} tests[] = {
+		{ "", 0, 0, 0, NULL, NULL },
+		{ "\n", 0, 0, 0, NULL, NULL },
+		{ "\r\n", 0, 0, 0, NULL, NULL },
+		{ "foo\n", 0, 0, 1, "foo", NULL },
+		{ "foo bar", 1, 0, 1, "foo", NULL },
+		{ "foo ~", 0, 0, 2, "~", NULL },
+		{ "OK [CODE] hello world", 0, IMAP_PARSE_FLAG_SERVER_TEXT,
+		  3, "hello world", NULL },
+		{ "foo)", 0, IMAP_PARSE_FLAG_INSIDE_LIST, 1, "foo", NULL },
+		{ "foo \"unterminated", 0, 0, -1, NULL, "Missing '\"'" },
+		{ "foo {5}\r\nhel", 0, 0, -1, NULL,
+		  "Premature end of literal" },
+		{ "foo {5", 0, 0, -1, NULL, "Premature end of literal" },
+		{ "foo ~{5", 0, IMAP_PARSE_FLAG_LITERAL8, -1, NULL,
+		  "Premature end of literal" },
+		{ "foo", 0, IMAP_PARSE_FLAG_INSIDE_LIST, -1, NULL,
+		  "Missing ')'" },
+	};
+
+	test_begin("imap_parser_finish_line()");
+	for (size_t i = 0; i < N_ELEMENTS(tests); i++) {
+		struct istream *input = i_stream_create_from_data(
+			tests[i].input, strlen(tests[i].input));
+		struct imap_parser *parser =
+			imap_parser_create(input, NULL, 1024, NULL);
+		const struct imap_arg *args;
+
+		(void)i_stream_read(input);
+		int ret = imap_parser_finish_line(parser, tests[i].count,
+						  tests[i].flags, &args);
+		test_assert_cmp_idx(ret, ==, tests[i].ret, i);
+		if (ret < 0) {
+			test_assert_strcmp_idx(
+				imap_parser_get_error(parser, NULL),
+				tests[i].error, i);
+		} else {
+			test_assert_idx(IMAP_ARG_IS_EOL(&args[ret]), i);
+			if (tests[i].expected_last != NULL) {
+				const char *str;
+				test_assert_idx(
+					imap_arg_get_astring(&args[ret - 1], &str),
+					i);
+				test_assert_strcmp_idx(
+					str, tests[i].expected_last, i);
+			}
+		}
+		imap_parser_unref(&parser);
+		i_stream_destroy(&input);
+	}
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -394,6 +511,8 @@ int main(void)
 		test_imap_parser_read_literal,
 		test_imap_parser_literal_size_crlf_split,
 		test_imap_parser_quoted_escapes,
+		test_imap_parser_quoted_nul,
+		test_imap_parser_finish_line,
 		test_imap_parser_literal_size_empty_line,
 		test_imap_arg_get_list_empty,
 		NULL
