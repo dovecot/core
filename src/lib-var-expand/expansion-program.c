@@ -42,7 +42,6 @@ int var_expand_program_create(const char *str,
 		state.str = NULL;
 		state.pool =
 			pool_allocfree_create("var expand parser");
-		p_array_init(&state.variables, pool, 1);
 		state.input = str;
 		state.left = strlen(str);
 		var_expand_parser_lex_init_extra(&state, &state.scanner);
