@@ -610,6 +610,10 @@ static int extract_number(const char *data, size_t size, intmax_t *value_r,
 	size_t len = 1;
 
 	if ((*ptr & 0x80) == 0) {
+		if (*ptr == 0) {
+			*error_r = "Unknown number";
+			return -1;
+		}
 		/* fast path for small positive number */
 		intmax_t number = *ptr;
 		*value_r = number - 1;

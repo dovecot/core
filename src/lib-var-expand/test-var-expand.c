@@ -1826,6 +1826,17 @@ static void test_var_expand_export_import(void)
 	test_assert(!var_expand_program_has_variable(prog->next, "a", FALSE));
 	var_expand_program_free(&prog);
 
+	/* small numbers are exported as number + 1, so never as NUL */
+	static const char nul_number[] = "\x02literal\x01\x01i\x00\t\t\t";
+	int ret = var_expand_program_import_sized(nul_number,
+						  sizeof(nul_number) - 1,
+						  &prog, &error);
+	test_assert_cmp(ret, ==, -1);
+	if (ret == 0)
+		var_expand_program_free(&prog);
+	else
+		test_assert_strcmp(error, "Unknown number");
+
 	test_end();
 }
 
