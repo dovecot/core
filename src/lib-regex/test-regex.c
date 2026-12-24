@@ -646,6 +646,31 @@ static void test_dregex_export_import(void)
 	test_end();
 }
 
+static void test_dregex_compile_size_limit(void)
+{
+	struct dregex_code *code = dregex_code_create();
+	const char *error = NULL;
+
+	test_begin("dregex compile size limit");
+	/* The nested exact repeats of an alternation are expanded by
+	   PCRE2, so this short pattern would allocate far more than
+	   the compile limit for its compiled form. */
+	test_assert_cmp(dregex_code_compile(code,
+				    "(?:(?:ab|cd){1000}){1000}", 0, &error),
+			==, -1);
+	test_assert_strcmp(error,
+			   "compiled regular expression is too large");
+
+	/* The limit is reset afterwards: an ordinary pattern still
+	   compiles and matches on the same code object. */
+	error = NULL;
+	test_assert_cmp(dregex_code_compile(code, "^a+$", 0, &error),
+			==, 0);
+	test_assert_cmp(dregex_code_match(code, "aaa", &error), ==, 0);
+	dregex_code_free(&code);
+	test_end();
+}
+
 int main(void)
 {
 	void (*const tests[])(void) = {
@@ -655,6 +680,7 @@ int main(void)
 		test_dregex_match_groups,
 		test_dregex_capture_group_limit,
 		test_dregex_cpu_limit,
+		test_dregex_compile_size_limit,
 		test_dregex_export_import,
 		NULL
 	};
