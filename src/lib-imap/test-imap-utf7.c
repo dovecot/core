@@ -228,6 +228,61 @@ static void test_imap_utf7_unnecessary(void)
 	test_end();
 }
 
+static void test_imap_utf7_nonzero_padding(void)
+{
+	/* RFC 3501 Section 5.1.3 requires unused trailing bits in the final
+	   modified-base64 character to be zero. */
+	static const char *const invalid[] = {
+		"&AOF-",	/* 3-char quantum with low 2 bits = 01 */
+		"&AOG-",	/* 3-char quantum with low 2 bits = 10 */
+		"&AOH-",	/* 3-char quantum with low 2 bits = 11 */
+		"&AOEA4R-",	/* 2-char final quantum with low 4 bits = 0001 */
+		"&AOEA4f-",	/* 2-char final quantum with low 4 bits = 1111 */
+	};
+	string_t *dest = t_str_new(64);
+	string_t *dest2 = t_str_new(64);
+
+	test_begin("imap mutf7 non-zero padding bits");
+	/* Canonical zero-padded encodings remain valid */
+	test_assert(imap_utf7_is_valid("&AOE-"));
+	test_assert(imap_utf7_to_utf8("&AOE-", dest) == 0);
+	test_assert_strcmp(str_c(dest), "\xc3\xa1");
+	str_truncate(dest, 0);
+	test_assert(imap_utf7_is_valid("&AOEA4Q-"));
+	test_assert(imap_utf7_to_utf8("&AOEA4Q-", dest) == 0);
+	test_assert_strcmp(str_c(dest), "\xc3\xa1\xc3\xa1");
+
+	for (unsigned int i = 0; i < N_ELEMENTS(invalid); i++) {
+		str_truncate(dest, 0);
+		str_truncate(dest2, 0);
+		test_assert_idx(!imap_utf7_is_valid(invalid[i]), i);
+		test_assert_idx(imap_utf7_to_utf8(invalid[i], dest) < 0, i);
+
+		/* Escaping must remain reversible */
+		str_truncate(dest, 0);
+		imap_utf7_to_utf8_escaped(invalid[i], "%", dest);
+		test_assert_idx(imap_escaped_utf8_to_utf7(str_c(dest), '%',
+							  dest2) == 0, i);
+		test_assert_strcmp_idx(invalid[i], str_c(dest2), i);
+	}
+	test_end();
+}
+
+static void test_imap_utf7_many_shifts(void)
+{
+	/* Verify imap_utf7_is_valid() validates strings with many '&' shifts
+	   in linear time (and still catches an invalid shift at the end). */
+	string_t *src = t_str_new(10004);
+
+	test_begin("imap mutf7 many shifts");
+	for (unsigned int i = 0; i < 5000; i++)
+		str_append(src, "&-");
+	test_assert(imap_utf7_is_valid(str_c(src)));
+	str_append_c(src, '&');
+	test_assert(!imap_utf7_is_valid(str_c(src)));
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -237,6 +292,8 @@ int main(void)
 		test_imap_utf7_bad_ascii,
 		test_imap_utf7_raw_octet_after_shift,
 		test_imap_utf7_unnecessary,
+		test_imap_utf7_nonzero_padding,
+		test_imap_utf7_many_shifts,
 		NULL
 	};
 	return test_run(test_functions);
