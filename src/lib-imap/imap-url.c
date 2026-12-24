@@ -277,6 +277,7 @@ imap_url_parse_urlauth(struct imap_url_parser *url_parser, const char *urlext)
 	const char *p, *q, *data;
 	buffer_t *uauth_token;
 	time_t expire = (time_t)-1;
+	bool have_expire = FALSE;
 	int tz;
 
 	/* iurlauth         = iurlauth-rump iua-verifier
@@ -298,19 +299,22 @@ imap_url_parse_urlauth(struct imap_url_parser *url_parser, const char *urlext)
 			return -1;
 		}
 
-		if ((p = strchr(urlext, ';')) != NULL) {
-			if (!iso8601_date_parse((const unsigned char *)urlext,
-						p-urlext, &expire, &tz)) {
-				parser->error = "invalid date-time for `;EXPIRE='";
-				return -1;
-			}
-			urlext = p;
+		if ((p = strchr(urlext, ';')) == NULL) {
+			parser->error = "`;EXPIRE=' without `;URLAUTH='";
+			return -1;
 		}
+		if (!iso8601_date_parse((const unsigned char *)urlext,
+					p-urlext, &expire, &tz)) {
+			parser->error = "invalid date-time for `;EXPIRE='";
+			return -1;
+		}
+		have_expire = TRUE;
+		urlext = p;
 	}
 
 	/* ";URLAUTH=" access */
 	if (!str_begins_icase(urlext, ";URLAUTH=", &urlext)) {
-		if (expire != (time_t)-1) {
+		if (have_expire) {
 			parser->error = "`;EXPIRE=' without `;URLAUTH='";
 			return -1;
 		}
@@ -342,8 +346,13 @@ imap_url_parse_urlauth(struct imap_url_parser *url_parser, const char *urlext)
 		return -1;
 	}
 
+	if (memchr(urlext, ';', (size_t)(p - urlext)) != NULL) {
+		parser->error = "Stray ';' in URLAUTH access specifier";
+		return -1;
+	}
+
 	/* parse access */
-	if ((q = strchr(urlext, '+')) == NULL) {
+	if ((q = memchr(urlext, '+', (size_t)(p - urlext))) == NULL) {
 		/* application */
 		if (url != NULL) {
 			url->uauth_access_application =
@@ -371,13 +380,18 @@ imap_url_parse_urlauth(struct imap_url_parser *url_parser, const char *urlext)
 	}
 
 	if (url != NULL) {
+		size_t verifier_len = strlen(p);
+		const unsigned char *rump_end;
+
+		i_assert((size_t)(parser->cur - parser->begin) >= verifier_len);
+		rump_end = parser->cur - verifier_len;
 		/* get rump url */
 		if ((url_parser->flags & IMAP_URL_PARSE_SCHEME_EXTERNAL) == 0) {
 			url->uauth_rumpurl = p_strdup_until(parser->pool,
-				parser->begin, parser->end-strlen(p));
+				parser->begin, rump_end);
 		} else {
 			url->uauth_rumpurl = p_strconcat(parser->pool, "imap:",
-				t_strdup_until(parser->begin, parser->end-strlen(p)),
+				t_strdup_until(parser->begin, rump_end),
 				NULL);
 		}
 	}
@@ -401,6 +415,14 @@ imap_url_parse_urlauth(struct imap_url_parser *url_parser, const char *urlext)
 	if (p == q) {
 		parser->error = "Missing URLAUTH mechanism";
 		return -1;
+	}
+	for (const char *c = q; c < p; c++) {
+		if (!i_isalnum(*c) && *c != '-' && *c != '.') {
+			parser->error = t_strdup_printf(
+				"Invalid character %s in URLAUTH mechanism",
+				uri_char_sanitize(*c));
+			return -1;
+		}
 	}
 	if (url != NULL) {
 		/* get mechanism */
@@ -967,7 +989,7 @@ imap_url_append_mailbox(const struct imap_url *url, string_t *urlstr)
 			str_append(urlstr, url->uauth_access_application);
 			if (url->uauth_access_user != NULL) {
 				str_append_c(urlstr, '+');
-				uri_append_user_data(urlstr, ";",
+				uri_append_user_data(urlstr, ";:",
 						     url->uauth_access_user);
 			}
 		}
