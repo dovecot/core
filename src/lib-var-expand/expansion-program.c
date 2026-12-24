@@ -855,6 +855,10 @@ static int var_expand_program_import_one(const char **_data, size_t *_size,
 				return -1;
 			}
 			ADVANCE_INPUT(1);
+			if (size == 0 || *data == '\t') {
+				*error_r = "Premature end of data";
+				return -1;
+			}
 		}
 		/* And finally there should be variables */
 		if (size > 0 && *data != '\t') {

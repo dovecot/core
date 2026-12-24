@@ -1800,6 +1800,9 @@ static void test_var_expand_export_import(void)
 		{ "\x02literal\x01\x01stext\r", "Missing parameter end" },
 		{ "\x02literal\x01\x01stext\r\t", "Missing statement end" },
 		{ "\x02literal\x01\x01stext\r\t\t", "Premature end of data" },
+		{ "\x02""a\x01\t\x01", "Premature end of data" },
+		{ "\x02""a\x01\t\x01\t", "Premature end of data" },
+		{ "\x02""a\x01\t\x01\t\t", "Premature end of data" },
 	};
 
 	for(size_t i = 0; i < N_ELEMENTS(test_cases_err); i++) {
