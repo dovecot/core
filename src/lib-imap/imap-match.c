@@ -44,7 +44,7 @@ struct imap_match_nfa_state {
 	   data string does not already end with a separator. */
 	bool sep_accept;
 	/* For LITERAL states: number of octets in the grapheme cluster. */
-	uint16_t gc_size;
+	size_t gc_size;
 	/* For LITERAL states: pointer into the glob's pattern string. */
 	const unsigned char *gc;
 };
@@ -119,12 +119,13 @@ static bool pattern_is_inboxcase(const char *pattern, char separator)
 		inboxp++; p++;
 	}
 	if (*p != '%') {
-		return *p == '*' || *p == separator ||
+		return *p == '*' || (separator != '\0' && *p == separator) ||
 			(*inboxp == '\0' && *p == '\0');
 	}
 
 	/* handle 'I%B%X' style checks */
-	for (; *p != '\0' && *p != '*' && *p != separator; p++) {
+	for (; *p != '\0' && *p != '*' &&
+	     (separator == '\0' || *p != separator); p++) {
 		if (*p != '%') {
 			inboxp = strchr(inboxp, i_toupper(*p));
 			if (inboxp == NULL)
@@ -135,7 +136,7 @@ static bool pattern_is_inboxcase(const char *pattern, char separator)
 				   any invalid chars */
 				if (*++p == '%') p++;
 				if (*p != '\0' && *p != '*' &&
-				    *p != separator)
+				    (separator == '\0' || *p != separator))
 					return FALSE;
 				break;
 			}
@@ -175,8 +176,7 @@ imap_match_compile(pool_t pool, struct imap_match_pattern *pat, char sep)
 		else {
 			s->type = IMAP_MATCH_NFA_LITERAL;
 			s->gc = gc;
-			i_assert(gc_size <= UINT16_MAX);
-			s->gc_size = (uint16_t)gc_size;
+			s->gc_size = gc_size;
 		}
 		(void)uni_gc_scan_shift(&sc);
 	}
@@ -188,7 +188,7 @@ imap_match_compile(pool_t pool, struct imap_match_pattern *pat, char sep)
 	   one character or is epsilon-skippable), so sep_accept[i] reduces
 	   to "is there a j reachable from i via epsilon-skips that can
 	   consume the separator?" */
-	for (int i = (int)count - 1; i >= 0; i--) {
+	for (unsigned int i = count; i-- > 0; ) {
 		const struct imap_match_nfa_state *s = &pat->states[i];
 		bool consume_sep =
 			s->type == IMAP_MATCH_NFA_STAR ||
@@ -199,7 +199,7 @@ imap_match_compile(pool_t pool, struct imap_match_pattern *pat, char sep)
 			s->type == IMAP_MATCH_NFA_PERCENT ||
 			s->type == IMAP_MATCH_NFA_STAR;
 		bool next_sep_accept =
-			(unsigned int)(i + 1) < count ?
+			(i + 1) < count ?
 			pat->states[i + 1].sep_accept : FALSE;
 
 		pat->states[i].sep_accept =
