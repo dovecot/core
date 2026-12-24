@@ -1221,6 +1221,7 @@ static int fn_safe(const struct var_expand_statement *stmt,
 		   struct var_expand_state *state,
 		   const char **error_r)
 {
+	ERROR_IF_ANY_PARAMETERS;
 	if (stmt->next != NULL) {
 		*error_r = "safe filter must be last in the filter chain";
 		return -1;

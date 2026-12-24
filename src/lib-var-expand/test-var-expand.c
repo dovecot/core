@@ -1007,6 +1007,8 @@ static void test_var_expand_escape(void)
 		{ .in = "%{safe}", .out = "safe: No value to mark as safe", .ret = -1 },
 		{ .in = "%{nonexistent | default('x') | safe}", .out = "x", .ret = 0 },
 		{ .in = "%{literal('') | safe}", .out = "", .ret = 0 },
+		{ .in = "%{first | safe(1)}", .out = "safe: Too many positional parameters", .ret = -1 },
+		{ .in = "%{first | safe(foo=1)}", .out = "safe: Unsupported key 'foo'", .ret = -1 },
 		/* escape filter */
 		{ .in = "%{clean | escape}", .out = "'\\'hello world\\''", .ret = 0 },
 		{ .in = "%{clean | escape | safe}", .out = "'hello world'", .ret = 0 },
