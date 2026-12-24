@@ -459,7 +459,6 @@ static int fn_base64(const struct var_expand_statement *stmt,
 static int fn_unbase64(const struct var_expand_statement *stmt,
 		       struct var_expand_state *state, const char **error_r)
 {
-	enum base64_decode_flags flags = 0;
 	const struct base64_scheme *scheme = &base64_scheme;
 	struct var_expand_parameter_iter_context *ctx =
 		var_expand_parameter_iter_init(stmt);
@@ -474,11 +473,8 @@ static int fn_unbase64(const struct var_expand_statement *stmt,
 			if (var_expand_parameter_number_or_var(state, par,
 							       &value, error_r) < 0)
 				return -1;
-			if (value == 0)
-				flags |= BASE64_ENCODE_FLAG_NO_PADDING;
-			else if (value == 1)
-				; /* do nothing */
-			else {
+			/* padding is always optional in the input */
+			if (value != 0 && value != 1) {
 				*error_r = "Supported values for pad are 0 or 1";
 				return -1;
 			}
@@ -501,8 +497,17 @@ static int fn_unbase64(const struct var_expand_statement *stmt,
 	ERROR_IF_NO_TRANSFER_TO("unbase64");
 
 	buffer_t *result =
-		t_base64_scheme_decode(scheme, flags, state->transfer->data,
-				       state->transfer->used);
+		t_buffer_create(MAX_BASE64_DECODED_SIZE(state->transfer->used));
+	struct base64_decoder dec;
+	base64_decode_init(&dec, scheme, BASE64_DECODE_FLAG_IGNORE_PADDING);
+	/* a single leftover character is not enough for a byte, but the decoder
+	   accepts it when the padding is ignored */
+	if (base64_decode_more(&dec, state->transfer->data,
+			       state->transfer->used, NULL, result) < 0 ||
+	    base64_decode_finish(&dec) < 0 || dec.sub_pos == 1) {
+		*error_r = "Invalid base64 input";
+		return -1;
+	}
 	var_expand_state_set_transfer_binary(state, result->data, result->used);
 	return 0;
 }

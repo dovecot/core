@@ -239,6 +239,8 @@ static void test_var_expand_builtin_filters(void) {
 		/* weird syntax to avoid trigraph ignored */
 		{ .in = "%{literal('<<?""?""?>>') | base64(url=1)}", .out = "PDw_Pz8-Pg==", .ret = 0 },
 		{ .in = "%{literal('<<?""?""?>>') | base64(pad=0,url=1)}", .out = "PDw_Pz8-Pg", .ret = 0 },
+		{ .in = "%{unbase64(pad=2)}", .out = "unbase64: Supported values for pad are 0 or 1", .ret = -1 },
+		{ .in = "%{unbase64(pad=-1)}", .out = "unbase64: Supported values for pad are 0 or 1", .ret = -1 },
 		/* truncate */
 		{ .in = "%{first | truncate(4)}", .out = "hell", .ret = 0 },
 		{ .in = "%{first | truncate(5)}", .out = "hello", .ret = 0 },
@@ -333,6 +335,105 @@ static void test_var_expand_builtin_filters(void) {
 	};
 
 	run_var_expand_tests(&params, tests, N_ELEMENTS(tests));
+
+	test_end();
+}
+
+static void test_var_expand_unbase64(void)
+{
+	static const char *const params_tests[] = {
+		"", "(pad=0)", "(pad=1)",
+		"(url=1)", "(pad=0,url=1)", "(pad=1,url=1)",
+	};
+	/* $ and # are replaced with the scheme's last two characters */
+	static const struct {
+		const char *in;
+		/* NULL = invalid input */
+		const char *out;
+	} tests[] = {
+		{ "", "" },
+		{ " \r\n", "" },
+		{ "aGVs", "hel" },
+		{ "aGVsbG8=", "hello" },
+		{ "aGVsbG8", "hello" },
+		{ "aGVsbA==", "hell" },
+		{ "aGVsbA", "hell" },
+		{ "aGVsbA=", "hell" },
+		{ "PDw#Pz8$Pg==", "<<?""?""?>>" },
+		{ "PDw#Pz8$Pg", "<<?""?""?>>" },
+		/* whitespace is ignored */
+		{ "aGVs bG8=", "hello" },
+		{ "aGVs bG8", "hello" },
+		{ " aGVs\r\n\tbG8 = ", "hello" },
+		/* invalid characters */
+		{ "!!!", NULL },
+		{ "aGVs!!!", NULL },
+		{ "aGVsbG8!", NULL },
+		{ "aGVsbG8=!", NULL },
+		/* too much padding */
+		{ "=", NULL },
+		{ "aGVs=", NULL },
+		{ "aGVsbG8==", NULL },
+		{ "aGVsbA===", NULL },
+		/* a single leftover character isn't enough for a byte */
+		{ "a", NULL },
+		{ "aGVsb", NULL },
+		{ "aGVsb\r\n", NULL },
+		{ "aGVsbG8gd29ybGQhI", NULL },
+	};
+
+	test_begin("var_expand(unbase64)");
+
+	for (unsigned int i = 0; i < N_ELEMENTS(params_tests); i++) {
+		bool url = strstr(params_tests[i], "url=1") != NULL;
+		const char *prog = t_strdup_printf("%%{in | unbase64%s | text}",
+						   params_tests[i]);
+
+		for (unsigned int j = 0; j < N_ELEMENTS(tests); j++) {
+			char *in = t_strdup_noconst(tests[j].in);
+			for (char *p = in; *p != '\0'; p++) {
+				if (*p == '$')
+					*p = url ? '-' : '+';
+				else if (*p == '#')
+					*p = url ? '_' : '/';
+			}
+
+			const struct var_expand_table table[] = {
+				{ .key = "in", .value = in },
+				VAR_EXPAND_TABLE_END
+			};
+			const struct var_expand_params params = {
+				.table = table,
+			};
+			string_t *dest = t_str_new(32);
+			const char *error;
+			int ret = var_expand(dest, prog, &params, &error);
+			const char *result = ret < 0 ? error : str_c(dest);
+
+			if (tests[j].out != NULL) {
+				test_assert_idx(ret == 0, i * 100 + j);
+				test_assert_strcmp_idx(result, tests[j].out,
+						       i * 100 + j);
+			} else {
+				test_assert_idx(ret == -1, i * 100 + j);
+				test_assert_strcmp_idx(result,
+					"unbase64: Invalid base64 input",
+					i * 100 + j);
+			}
+		}
+	}
+
+	/* the other scheme's characters are invalid */
+	const struct var_expand_test scheme_tests[] = {
+		{ .in = "%{literal('PDw_Pz8-Pg==') | unbase64}",
+		  .out = "unbase64: Invalid base64 input", .ret = -1 },
+		{ .in = "%{literal('PDw/Pz8+Pg==') | unbase64(url=1)}",
+		  .out = "unbase64: Invalid base64 input", .ret = -1 },
+	};
+	const struct var_expand_params no_params = {
+		.table = NULL,
+	};
+	run_var_expand_tests(&no_params, scheme_tests, N_ELEMENTS(scheme_tests));
 
 	test_end();
 }
@@ -2319,6 +2420,7 @@ int main(int argc, char *const argv[])
 	void (*const tests[])(void) = {
 		test_var_expand_merge_tables,
 		test_var_expand_builtin_filters,
+		test_var_expand_unbase64,
 		test_var_expand_math,
 		test_var_expand_number_nul,
 		test_var_expand_if,
