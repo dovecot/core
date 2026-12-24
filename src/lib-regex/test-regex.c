@@ -666,7 +666,7 @@ static void test_dregex_compile_size_limit(void)
 	error = NULL;
 	test_assert_cmp(dregex_code_compile(code, "^a+$", 0, &error),
 			==, 0);
-	test_assert_cmp(dregex_code_match(code, "aaa", &error), ==, 0);
+	test_assert_cmp(dregex_code_match(code, "aaa", &error), ==, 1);
 	dregex_code_free(&code);
 	test_end();
 }
