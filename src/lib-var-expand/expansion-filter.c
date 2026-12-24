@@ -1169,11 +1169,24 @@ static int fn_fill(const struct var_expand_statement *stmt, bool left,
 	ERROR_IF_NO_TRANSFER_TO("fill");
 
 	/* do nothing if it's already long enough */
-	while (str_len(state->transfer) < (size_t)amount) {
-		if (left)
-			str_insert(state->transfer, 0, filler);
-		else
-			str_append(state->transfer, filler);
+	size_t cur_len = str_len(state->transfer);
+	if (cur_len >= amount)
+		return 0;
+
+	size_t filler_len = strlen(filler);
+	size_t needed = amount - cur_len;
+	size_t reps = (needed - 1) / filler_len + 1;
+
+	if (left) {
+		string_t *tmp = t_str_new(cur_len + reps * filler_len);
+		for (size_t i = 0; i < reps; i++)
+			str_append_data(tmp, filler, filler_len);
+		str_append_data(tmp, state->transfer->data,
+				state->transfer->used);
+		var_expand_state_set_transfer_data(state, tmp->data, tmp->used);
+	} else {
+		for (size_t i = 0; i < reps; i++)
+			str_append_data(state->transfer, filler, filler_len);
 	}
 
 	return 0;
