@@ -50,7 +50,7 @@ input_idx_need_encoding(const unsigned char *input, size_t i, size_t len)
 		if ((input[i] & 0x80) != 0)
 			return TRUE;
 		/* control chars */
-		if (input[i] < 32)
+		if (input[i] < 32 || input[i] == 127)
 			return TRUE;
 		break;
 	}
@@ -66,6 +66,8 @@ void message_header_encode_q(const unsigned char *input, size_t len,
 		UNICODE_REPLACEMENT_CHAR_UTF8_LEN;
 	size_t line_len_left;
 	bool invalid_char = FALSE;
+	bool first_line_folded = FALSE;
+	bool word_started = FALSE;
 
 	if (len == 0)
 		return;
@@ -75,11 +77,11 @@ void message_header_encode_q(const unsigned char *input, size_t len,
 	if (first_line_len >= MIME_MAX_LINE_LEN - MIME_WRAPPER_LEN - 3) {
 		str_append(output, "\n\t");
 		line_len_left--;
+		first_line_folded = TRUE;
 	} else {
 		line_len_left -= first_line_len;
 	}
 
-	str_append(output, "=?utf-8?q?");
 	for (;;) {
 		unichar_t ch;
 		int nch = 1;
@@ -133,12 +135,24 @@ void message_header_encode_q(const unsigned char *input, size_t len,
 		}
 		invalid_char = (nch <= 0);
 
-		/* Start a new line once unsufficient space is available to
-		   write more to the current line. */
+		/* Start a new line once insufficient space is available to
+		   write more to the current line. Defer emitting the initial
+		   encoded-word prefix until the first character fits so we
+		   never emit an empty encoded-word. */
 		if (line_len_left < n_out) {
-			str_append(output, "?=\n\t=?utf-8?q?");
+			if (word_started)
+				str_append(output, "?=\n\t=?utf-8?q?");
+			else {
+				if (!first_line_folded)
+					str_append(output, "\n\t");
+				str_append(output, "=?utf-8?q?");
+				word_started = TRUE;
+			}
 			line_len_left = MIME_MAX_LINE_LEN -
 				MIME_WRAPPER_LEN - 1;
+		} else if (!word_started) {
+			str_append(output, "=?utf-8?q?");
+			word_started = TRUE;
 		}
 
 		/* Encode the character */
@@ -170,6 +184,7 @@ void message_header_encode_q(const unsigned char *input, size_t len,
 		if (len == 0)
 			break;
 	}
+	i_assert(word_started);
 	str_append(output, "?=");
 }
 
@@ -182,6 +197,8 @@ void message_header_encode_b(const unsigned char *input, size_t len,
 		UNICODE_REPLACEMENT_CHAR_UTF8_LEN;
 	struct base64_encoder b64enc;
 	size_t line_len_left;
+	bool first_line_folded = FALSE;
+	bool word_started = FALSE;
 
 	if (len == 0)
 		return;
@@ -191,11 +208,11 @@ void message_header_encode_b(const unsigned char *input, size_t len,
 	if (first_line_len >= MIME_MAX_LINE_LEN - MIME_WRAPPER_LEN - 3) {
 		str_append(output, "\n\t");
 		line_len_left--;
+		first_line_folded = TRUE;
 	} else {
 		line_len_left -= first_line_len;
 	}
 
-	str_append(output, "=?utf-8?b?");
 	base64_encode_init(&b64enc, &base64_scheme, 0, 0);
 	for (;;) {
 		unichar_t ch;
@@ -223,6 +240,10 @@ void message_header_encode_b(const unsigned char *input, size_t len,
 		/* Encode this fragment up until the maximum fragment size or
 		   the first invalid UTF-8 code point in the input. */
 		if (n_in > 0) {
+			if (!word_started) {
+				str_append(output, "=?utf-8?b?");
+				word_started = TRUE;
+			}
 			old_bufsize = output->used;
 			if (!base64_encode_more(&b64enc, input, n_in,
 						  &n_in, output))
@@ -249,13 +270,20 @@ void message_header_encode_b(const unsigned char *input, size_t len,
 		/* Start a new line once insufficient space is available. */
 		if ((nch > 0 && len > 0) ||
 		    (nch <= 0 && space < rep_char_len)) {
-			old_bufsize = output->used;
-			if (!base64_encode_finish(&b64enc, output))
-				i_unreached();
-			n_out = output->used - old_bufsize;
-			i_assert(line_len_left >= n_out);
+			if (word_started) {
+				old_bufsize = output->used;
+				if (!base64_encode_finish(&b64enc, output))
+					i_unreached();
+				n_out = output->used - old_bufsize;
+				i_assert(line_len_left >= n_out);
 
-			str_append(output, "?=\n\t=?utf-8?b?");
+				str_append(output, "?=\n\t=?utf-8?b?");
+			} else {
+				if (!first_line_folded)
+					str_append(output, "\n\t");
+				str_append(output, "=?utf-8?b?");
+				word_started = TRUE;
+			}
 			line_len_left = MIME_MAX_LINE_LEN -
 				MIME_WRAPPER_LEN - 1;
 			base64_encode_reset(&b64enc);
@@ -265,6 +293,10 @@ void message_header_encode_b(const unsigned char *input, size_t len,
 		n_in = 0;
 		n_out = 0;
 		if (nch <= 0) {
+			if (!word_started) {
+				str_append(output, "=?utf-8?b?");
+				word_started = TRUE;
+			}
 			old_bufsize = output->used;
 			if (!base64_encode_more(&b64enc, rep_char, rep_char_len,
 						NULL, output))
@@ -291,6 +323,7 @@ void message_header_encode_b(const unsigned char *input, size_t len,
 		if (len == 0)
 			break;
 	}
+	i_assert(word_started);
 	if (!base64_encode_finish(&b64enc, output))
 		i_unreached();
 	str_append(output, "?=");
@@ -307,76 +340,80 @@ void message_header_encode_data(const unsigned char *input, size_t len,
 	size_t i, j, first_line_len, cur_line_len, last_idx;
 	size_t enc_chars, enc_len, base64_len, q_len;
 	const unsigned char *next_line_input;
-	size_t next_line_len = 0;
+	size_t next_line_len;
 	bool use_q, cr;
 
-	/* find the first word that needs encoding */
-	for (i = 0; i < len; i++) {
-		if (input_idx_need_encoding(input, i, len))
-			break;
-	}
-	if (i == len) {
-		/* no encoding necessary */
-		str_append_data(output, input, len);
-		return;
-	}
-	/* go back to the beginning of the word so it is fully encoded */
-	if (input[i] != '\r' && input[i] != '\n') {
-		while (i > 0 && !IS_LWSP(input[i-1]))
-			i--;
-	}
-
-	/* write the prefix */
-	str_append_data(output, input, i);
-	first_line_len = j = i;
-	while (j > 0 && input[j-1] != '\n') j--;
-	if (j != 0)
-		first_line_len = j;
-
-	input += i;
-	len -= i;
-
-	/* we'll encode data only up to the next LF, the rest is handled
-	   recursively. */
-	next_line_input = memchr(input, '\n', len);
-	if (next_line_input != NULL) {
-		cur_line_len = next_line_input - input;
-		if (cur_line_len > 0 && input[cur_line_len-1] == '\r') {
-			cur_line_len--;
-			next_line_input = input + cur_line_len;
+	for (;;) {
+		/* find the first word that needs encoding */
+		for (i = 0; i < len; i++) {
+			if (input_idx_need_encoding(input, i, len))
+				break;
 		}
-		next_line_len = len - cur_line_len;
-		len = cur_line_len;
-	}
-
-	/* find the last word that needs encoding */
-	last_idx = 0; enc_chars = 0;
-	for (i = 0; i < len; i++) {
-		if (input_idx_need_encoding(input, i, len)) {
-			last_idx = i + 1;
-			enc_chars++;
+		if (i == len) {
+			/* no encoding necessary */
+			str_append_data(output, input, len);
+			return;
 		}
-	}
-	while (last_idx < len && !IS_LWSP(input[last_idx]))
-		last_idx++;
+		/* go back to the beginning of the word so it is fully encoded */
+		if (input[i] != '\r' && input[i] != '\n') {
+			while (i > 0 && !IS_LWSP(input[i-1]))
+				i--;
+		}
 
-	/* figure out if we should use Q or B encoding. Prefer Q if it's not
-	   too much larger. */
-	enc_len = last_idx;
-	base64_len = MAX_BASE64_ENCODED_SIZE(enc_len);
-	q_len = enc_len + enc_chars*3;
-	use_q = q_len*2/3 <= base64_len;
+		/* write the prefix */
+		str_append_data(output, input, i);
+		j = i;
+		while (j > 0 && input[j-1] != '\n')
+			j--;
+		first_line_len = i - j;
 
-	/* and do it */
-	if (enc_len == 0)
-		;
-	else if (use_q)
-		message_header_encode_q(input, enc_len, output, first_line_len);
-	else
-		message_header_encode_b(input, enc_len, output, first_line_len);
-	str_append_data(output, input + last_idx, len - last_idx);
+		input += i;
+		len -= i;
 
-	if (next_line_input != NULL) {
+		/* we'll encode data only up to the next LF, then iterate over
+		   the remaining lines. */
+		next_line_len = 0;
+		next_line_input = memchr(input, '\n', len);
+		if (next_line_input != NULL) {
+			cur_line_len = next_line_input - input;
+			if (cur_line_len > 0 && input[cur_line_len-1] == '\r') {
+				cur_line_len--;
+				next_line_input = input + cur_line_len;
+			}
+			next_line_len = len - cur_line_len;
+			len = cur_line_len;
+		}
+
+		/* find the last word that needs encoding */
+		last_idx = 0; enc_chars = 0;
+		for (i = 0; i < len; i++) {
+			if (input_idx_need_encoding(input, i, len)) {
+				last_idx = i + 1;
+				enc_chars++;
+			}
+		}
+		while (last_idx < len && !IS_LWSP(input[last_idx]))
+			last_idx++;
+
+		/* figure out if we should use Q or B encoding. Prefer Q if it's
+		   not too much larger. */
+		enc_len = last_idx;
+		base64_len = MAX_BASE64_ENCODED_SIZE(enc_len);
+		q_len = enc_len + enc_chars*3;
+		use_q = q_len*2/3 <= base64_len;
+
+		/* and do it */
+		if (enc_len == 0)
+			;
+		else if (use_q)
+			message_header_encode_q(input, enc_len, output, first_line_len);
+		else
+			message_header_encode_b(input, enc_len, output, first_line_len);
+		str_append_data(output, input + last_idx, len - last_idx);
+
+		if (next_line_input == NULL)
+			return;
+
 		/* we're at [CR]LF */
 		i = 0;
 		if (next_line_input[0] == '\r') {
@@ -400,7 +437,7 @@ void message_header_encode_data(const unsigned char *input, size_t len,
 			/* make it valid folding whitespace by adding a TAB */
 			str_append_c(output, '\t');
 		}
-		message_header_encode_data(next_line_input+i, next_line_len-i,
-					   output);
+		input = next_line_input + i;
+		len = next_line_len - i;
 	}
 }
