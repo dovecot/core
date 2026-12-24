@@ -20,10 +20,13 @@
 #include "var-expand-parser-private.h"
 #include "var-expand-parser.h"
 
+#include <ctype.h>
+
 #pragma GCC diagnostic push
 
-/* If we hit here, the program has prematurely ended */
-#define ECHO STMT_START { scanner_error(yyscanner, "Premature program end"); } STMT_END;
+/* flex's default rule runs this, when it matched a character that no other
+   rule accepts. Only the expr state has such characters. */
+#define ECHO return unknown_character_error(yyscanner, yytext[0])
 
 /* ignore strict bool warnings in generated code */
 #ifdef HAVE_STRICT_BOOL
@@ -55,6 +58,7 @@ static size_t input_proc(char *buf, size_t size, yyscan_t scanner);
 #endif
 
 static int scanner_error(void *yyscanner, const char *msg);
+static int unknown_character_error(void *yyscanner, unsigned char chr);
 static bool append_valid_utf8(void *yyscanner, YYSTYPE *state, const char *value);
 #define append_valid_utf8(state, value) \
 	if (!append_valid_utf8(yyscanner, (state), (value))) { \
@@ -90,7 +94,7 @@ static bool append_valid_utf8(void *yyscanner, YYSTYPE *state, const char *value
   n	   { yy_pop_state(yyscanner); str_append_c(yylval->str, '\n'); }
   ["]	   { yy_pop_state(yyscanner); str_append_c(yylval->str, '"'); }
   [']      { yy_pop_state(yyscanner); str_append_c(yylval->str, '\''); }
-  . { return scanner_error(yyscanner, "Invalid character escape"); }
+  .|\n { return scanner_error(yyscanner, "Invalid character escape"); }
 }
 
 <stringdq>{
@@ -107,7 +111,7 @@ static bool append_valid_utf8(void *yyscanner, YYSTYPE *state, const char *value
 
 <expr>{
   "}"	    { yy_pop_state(yyscanner); return CCBRACE; }
-  [ \t]     { /* ignore */ }
+  [ \t\r\n] { /* ignore */ }
   \%        { return PERC; }
   [a-zA-Z\x80-\xff][a-zA-Z0-9_/;:.\x80-\xff-]* { INIT_STR; append_valid_utf8(yylval, yytext); return NAME; }
   \|        { return PIPE; }
@@ -145,6 +149,14 @@ static int scanner_error(void *scanner, const char *msg)
 	struct yyguts_t *yyg = (struct yyguts_t *)scanner;
 	var_expand_parser_error(yylloc, state, msg);
 	return VAR_EXPAND_PARSER_error;
+}
+
+static int unknown_character_error(void *scanner, unsigned char chr)
+{
+	const char *msg = i_isprint(chr) ?
+		t_strdup_printf("Unknown character '%c'", chr) :
+		t_strdup_printf("Unknown character 0x%02x", chr);
+	return scanner_error(scanner, msg);
 }
 
 void *yyalloc(size_t bytes, void* yyscanner)

@@ -122,7 +122,27 @@ static void test_var_expand_builtin_filters(void) {
 			.out = "expecting CCBRACE or PIPE or NAME",
 			.ret = -1
 		},
-		{ .in = "%{\\", .out = "Premature program end", .ret = -1 },
+		{ .in = "%{\\", .out = "Unknown character '\\'", .ret = -1 },
+		{ .in = "%{first", .out = "expecting CCBRACE or PIPE", .ret = -1 },
+		/* unknown characters */
+		{ .in = "%{\\}", .out = "Unknown character '\\'", .ret = -1 },
+		{ .in = "%{first @}", .out = "Unknown character '@'", .ret = -1 },
+		{ .in = "%{@first}", .out = "Unknown character '@'", .ret = -1 },
+		{ .in = "%{first | @upper}", .out = "Unknown character '@'", .ret = -1 },
+		{ .in = "%{first}%{second $}", .out = "Unknown character '$'", .ret = -1 },
+		{ .in = "%{first \x01}", .out = "Unknown character 0x01", .ret = -1 },
+		{ .in = "%{literal('a\\\n'')}", .out = "Invalid character escape", .ret = -1 },
+		{ .in = "%{literal(\"a\\\n\"\")}", .out = "Invalid character escape", .ret = -1 },
+		/* unknown characters outside of %{} and in strings are fine */
+		{ .in = "@%{literal('@')}@", .out = "@@@", .ret = 0 },
+		/* newlines are whitespace */
+		{ .in = "%{first\n}", .out = "hello", .ret = 0 },
+		{ .in = "%{first\r\n}", .out = "hello", .ret = 0 },
+		{ .in = "%{\nfirst\n}", .out = "hello", .ret = 0 },
+		{ .in = "%{first |\n\tupper}", .out = "HELLO", .ret = 0 },
+		{ .in = "%{first |\r\n\tupper}", .out = "HELLO", .ret = 0 },
+		{ .in = "%{first\n | substr(1,\n2\n)}", .out = "el", .ret = 0 },
+		{ .in = "%{three\n+\n1}", .out = "4", .ret = 0 },
 		{ .in = "hello%{}world", .out = "helloworld", .ret = 0 },
 		/* basic lookup */
 		{ .in = "%{first}", .out = "hello", .ret = 0 },
