@@ -32,6 +32,8 @@ c_args = [
 
 if have_clang
   c_args += '-Wno-duplicate-decl-specifier'
+  # buffer_t usage triggers this warning
+  c_args += '-Wno-default-const-init-field-unsafe'
 else
   c_args += '-fno-builtin-strftime'
 endif
