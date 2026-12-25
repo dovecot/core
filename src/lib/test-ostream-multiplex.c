@@ -950,7 +950,7 @@ static void test_ostream_multiplex_stream(void)
 }
 
 /* The 9-byte header that the STREAM format writes out before any data. */
-static const unsigned char stream_header[IOSTREAM_MULTIPLEX_HEADER_SIZE] =
+static const unsigned char stream_header[IOSTREAM_MULTIPLEX_HEADER_SIZE] ATTR_NONSTRING =
 	"\xFF\xFF\xFF\xFF\xFF\x00\x02\x03\xFE";
 
 /* imap-fetch sets max_buffer_size=0 on the output while it streams a body
