@@ -72,7 +72,8 @@ unsigned int uni_strlen(const unichar_t *str) ATTR_PURE;
 int uni_utf8_to_ucs4(const char *input, ARRAY_TYPE(unichars) *output);
 int uni_utf8_to_ucs4_n(const unsigned char *input, size_t size,
 		       ARRAY_TYPE(unichars) *output);
-/* Translates UCS-4 input to UTF-8 output. */
+/* Translates exactly len characters of UCS-4 input, including any NULs, to
+   UTF-8 output. */
 void uni_ucs4_to_utf8(const unichar_t *input, size_t len, buffer_t *output);
 void uni_ucs4_to_utf8_c(unichar_t chr, buffer_t *output);
 
@@ -144,7 +145,8 @@ int uni_utf8_write_nfc(const void *input, size_t size, buffer_t *output);
 int uni_utf8_write_nfkc(const void *input, size_t size, buffer_t *output);
 
 /* Same as the write variants, but return the normalized input in the
-   output_r argument as a C string.
+   output_r argument as a C string. Use the write variants if the input may
+   contain NULs.
  */
 int uni_utf8_to_nfd(const void *input, size_t size, const char **output_r);
 int uni_utf8_to_nfkd(const void *input, size_t size, const char **output_r);
@@ -165,6 +167,8 @@ int uni_utf8_write_uppercase(const void *_input, size_t size, buffer_t *output);
 int uni_utf8_write_lowercase(const void *_input, size_t size, buffer_t *output);
 int uni_utf8_write_casefold(const void *_input, size_t size, buffer_t *output);
 
+/* Same as the write variants, but return the result as a C string. Use the
+   write variants if the input may contain NULs. */
 int uni_utf8_to_uppercase(const void *input, size_t size, const char **output_r);
 int uni_utf8_to_lowercase(const void *input, size_t size, const char **output_r);
 int uni_utf8_to_casefold(const void *input, size_t size, const char **output_r);

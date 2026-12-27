@@ -21,6 +21,7 @@ static void test_imap_base_subject(void)
 		/* encoded NULs */
 		{ "=?utf-8?Q?=00Hello?=", "HELLO", FALSE },
 		{ "=?utf-8?Q?Re:=00Hello?=", "HELLO", TRUE },
+		{ "=?utf-8?Q?R=00e:_Hello?=", "R E: HELLO", FALSE },
 		{ "=?utf-8?Q?Report=00?= January", "REPORT JANUARY", FALSE },
 		{ "=?utf-8?Q?Hello_(fwd)=00?=", "HELLO", TRUE },
 		{ "=?utf-8?Q?[fwd:_Hello]=00?=", "HELLO", TRUE },

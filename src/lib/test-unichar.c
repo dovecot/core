@@ -6,6 +6,44 @@
 #include "unichar.h"
 #include "unicode-transform.h"
 
+#define TEST_DATA(str) { str, sizeof(str) - 1 }
+
+struct test_data {
+	const char *data;
+	size_t size;
+};
+
+static void test_unichar_uni_ucs4_to_utf8(void)
+{
+	static const struct {
+		unichar_t input[4];
+		size_t len;
+		struct test_data output;
+	} tests[] = {
+		{ { 'a', 0xe4, 0x20ac, 0x1f600 }, 4,
+		  TEST_DATA("a\xc3\xa4\xe2\x82\xac\xf0\x9f\x98\x80") },
+		/* only len characters are read */
+		{ { 'a', 'b', 'c' }, 2, TEST_DATA("ab") },
+		{ { 'a' }, 0, TEST_DATA("") },
+		{ { 0, 'a', 0xe4 }, 3, TEST_DATA("\0a\xc3\xa4") },
+		{ { 'a', 0, 0xe4 }, 3, TEST_DATA("a\0\xc3\xa4") },
+		{ { 'a', 0xe4, 0 }, 3, TEST_DATA("a\xc3\xa4\0") },
+		{ { 'a', 0, 0, 'b' }, 4, TEST_DATA("a\0\0b") },
+		{ { 0 }, 1, TEST_DATA("\0") },
+	};
+	buffer_t *output = t_buffer_create(64);
+
+	test_begin("uni_ucs4_to_utf8()");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		buffer_set_used_size(output, 0);
+		uni_ucs4_to_utf8(tests[i].input, tests[i].len, output);
+		test_assert_memcmp_idx(output->data, output->used,
+				       tests[i].output.data,
+				       tests[i].output.size, i);
+	}
+	test_end();
+}
+
 static void test_unichar_uni_utf8_strlen(void)
 {
 	static const char input[] = "\xC3\xA4\xC3\xA4\0a";
@@ -300,6 +338,38 @@ static void test_unichar_collation(void)
 	test_end();
 }
 
+static void test_unichar_collation_nul(void)
+{
+	static const struct {
+		struct test_data input, output;
+	} tests[] = {
+		{ TEST_DATA("\0abc"), TEST_DATA("\0ABC") },
+		{ TEST_DATA("a\0b\0cd"), TEST_DATA("A\0B\0CD") },
+		{ TEST_DATA("abc\0"), TEST_DATA("ABC\0") },
+		{ TEST_DATA("a\0\0b"), TEST_DATA("A\0\0B") },
+		{ TEST_DATA("\0"), TEST_DATA("\0") },
+		/* U+00E4 NUL U+00F6 */
+		{ TEST_DATA("\xc3\xa4\0\xc3\xb6"),
+		  TEST_DATA("A\xcc\x88\0O\xcc\x88") },
+		/* "a" NUL U+0301 "b" */
+		{ TEST_DATA("a\0\xcc\x81" "b"),
+		  TEST_DATA("A\0\xcc\x81" "B") },
+	};
+	buffer_t *output = t_buffer_create(64);
+
+	test_begin("unichar collation with NULs");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		buffer_set_used_size(output, 0);
+		test_assert_cmp_idx(uni_utf8_to_decomposed_titlecase(
+			tests[i].input.data, tests[i].input.size, output),
+			==, 0, i);
+		test_assert_memcmp_idx(output->data, output->used,
+				       tests[i].output.data,
+				       tests[i].output.size, i);
+	}
+	test_end();
+}
+
 static void test_unichar_grapheme_clusters(void)
 {
 	const char *in[] = {
@@ -404,6 +474,99 @@ static void test_unichar_run_transform(void)
 	test_end();
 }
 
+static void test_unichar_buffer_sink_nul(void)
+{
+	static const uint32_t input[] = { 'a', 0, 0x0301, 0, 0, 'b', 0 };
+	static const char expected[] = "a\0\xcc\x81\0\0b\0";
+	struct unicode_buffer_sink sink;
+	buffer_t *output = t_buffer_create(64);
+	const char *error;
+
+	test_begin("unicode buffer sink with NULs");
+	unicode_buffer_sink_init(&sink, output);
+	test_assert_cmp(unicode_transform_input(&sink.transform, input,
+						N_ELEMENTS(input), &error),
+			==, (ssize_t)N_ELEMENTS(input));
+	test_assert_memcmp(output->data, output->used,
+			   expected, sizeof(expected) - 1);
+	test_end();
+}
+
+static void test_unichar_write_nul(void)
+{
+	enum { DECOMPOSED, COMPOSED, UPPER, LOWER, OUTPUT_COUNT };
+	static const struct {
+		const char *name;
+		normalizer_func_t *func;
+		unsigned int output_idx;
+	} writers[] = {
+		{ "uni_utf8_write_nfd", uni_utf8_write_nfd, DECOMPOSED },
+		{ "uni_utf8_write_nfkd", uni_utf8_write_nfkd, DECOMPOSED },
+		{ "uni_utf8_write_nfc", uni_utf8_write_nfc, COMPOSED },
+		{ "uni_utf8_write_nfkc", uni_utf8_write_nfkc, COMPOSED },
+		{ "uni_utf8_write_uppercase", uni_utf8_write_uppercase, UPPER },
+		{ "uni_utf8_write_lowercase", uni_utf8_write_lowercase, LOWER },
+		{ "uni_utf8_write_casefold", uni_utf8_write_casefold, LOWER },
+	};
+	static const struct {
+		struct test_data input;
+		struct test_data outputs[OUTPUT_COUNT];
+	} tests[] = {
+		{ TEST_DATA("\0aBc"),
+		  { TEST_DATA("\0aBc"), TEST_DATA("\0aBc"),
+		    TEST_DATA("\0ABC"), TEST_DATA("\0abc") } },
+		{ TEST_DATA("a\0B\0cD"),
+		  { TEST_DATA("a\0B\0cD"), TEST_DATA("a\0B\0cD"),
+		    TEST_DATA("A\0B\0CD"), TEST_DATA("a\0b\0cd") } },
+		{ TEST_DATA("aBc\0"),
+		  { TEST_DATA("aBc\0"), TEST_DATA("aBc\0"),
+		    TEST_DATA("ABC\0"), TEST_DATA("abc\0") } },
+		{ TEST_DATA("a\0\0B"),
+		  { TEST_DATA("a\0\0B"), TEST_DATA("a\0\0B"),
+		    TEST_DATA("A\0\0B"), TEST_DATA("a\0\0b") } },
+		{ TEST_DATA("\0"),
+		  { TEST_DATA("\0"), TEST_DATA("\0"),
+		    TEST_DATA("\0"), TEST_DATA("\0") } },
+		/* U+00C4 NUL U+00E4 */
+		{ TEST_DATA("\xc3\x84\0\xc3\xa4"),
+		  { TEST_DATA("A\xcc\x88\0a\xcc\x88"),
+		    TEST_DATA("\xc3\x84\0\xc3\xa4"),
+		    TEST_DATA("\xc3\x84\0\xc3\x84"),
+		    TEST_DATA("\xc3\xa4\0\xc3\xa4") } },
+		/* "A" U+0308 NUL "a" U+0308 */
+		{ TEST_DATA("A\xcc\x88\0a\xcc\x88"),
+		  { TEST_DATA("A\xcc\x88\0a\xcc\x88"),
+		    TEST_DATA("\xc3\x84\0\xc3\xa4"),
+		    TEST_DATA("A\xcc\x88\0A\xcc\x88"),
+		    TEST_DATA("a\xcc\x88\0a\xcc\x88") } },
+		/* "a" NUL U+0301 "b": must not compose across the NUL */
+		{ TEST_DATA("a\0\xcc\x81" "b"),
+		  { TEST_DATA("a\0\xcc\x81" "b"),
+		    TEST_DATA("a\0\xcc\x81" "b"),
+		    TEST_DATA("A\0\xcc\x81" "B"),
+		    TEST_DATA("a\0\xcc\x81" "b") } },
+	};
+	buffer_t *output = t_buffer_create(64);
+
+	for (unsigned int i = 0; i < N_ELEMENTS(writers); i++) {
+		test_begin(t_strdup_printf("%s() with NULs", writers[i].name));
+		for (unsigned int j = 0; j < N_ELEMENTS(tests); j++) {
+			const struct test_data *input = &tests[j].input;
+			const struct test_data *expected =
+				&tests[j].outputs[writers[i].output_idx];
+
+			buffer_set_used_size(output, 0);
+			test_assert_cmp_idx(writers[i].func(input->data,
+							    input->size,
+							    output), ==, 0, j);
+			test_assert_memcmp_idx(output->data, output->used,
+					       expected->data, expected->size,
+					       j);
+		}
+		test_end();
+	}
+}
+
 void test_unichar(void)
 {
 	static const char overlong_utf8[] = "\xf8\x80\x95\x81\xa1";
@@ -448,12 +611,14 @@ void test_unichar(void)
 	test_end();
 
 	test_unichar_collation();
+	test_unichar_collation_nul();
 
 	test_begin("unichar overlong");
 	test_assert(!uni_utf8_str_is_valid(overlong_utf8));
 	test_assert(uni_utf8_get_char(overlong_utf8, &chr2) < 0);
 	test_end();
 
+	test_unichar_uni_ucs4_to_utf8();
 	test_unichar_uni_utf8_strlen();
 	test_unichar_uni_utf8_partial_strlen_n();
 	test_unichar_uni_utf8_partial_strlen_n_invalid();
@@ -464,4 +629,6 @@ void test_unichar(void)
 
 	test_unichar_grapheme_clusters();
 	test_unichar_run_transform();
+	test_unichar_buffer_sink_nul();
+	test_unichar_write_nul();
 }

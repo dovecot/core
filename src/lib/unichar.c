@@ -179,8 +179,8 @@ int uni_utf8_to_ucs4_n(const unsigned char *input, size_t size,
 
 void uni_ucs4_to_utf8(const unichar_t *input, size_t len, buffer_t *output)
 {
-	for (; len > 0 && *input != '\0'; input++, len--)
-		uni_ucs4_to_utf8_c(*input, output);
+	for (size_t i = 0; i < len; i++)
+		uni_ucs4_to_utf8_c(input[i], output);
 }
 
 void uni_ucs4_to_utf8_c(unichar_t chr, buffer_t *output)
