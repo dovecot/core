@@ -660,6 +660,15 @@ virtual_mailbox_get_metadata(struct mailbox *box,
 	return 0;
 }
 
+static int virtual_mailbox_delete(struct mailbox *box)
+{
+	/* The mails belong to the backend mailboxes and stay there, so the
+	   virtual mailbox isn't empty when it's deleted. */
+	box->delete_skip_expunge = TRUE;
+	box->delete_skip_empty_check = TRUE;
+	return index_storage_mailbox_delete(box);
+}
+
 static void
 virtual_notify_callback(struct mailbox *bbox ATTR_UNUSED, struct mailbox *box)
 {
@@ -936,7 +945,7 @@ struct mailbox virtual_mailbox = {
 		virtual_mailbox_free,
 		virtual_mailbox_create,
 		virtual_mailbox_update,
-		index_storage_mailbox_delete,
+		virtual_mailbox_delete,
 		index_storage_mailbox_rename,
 		virtual_storage_get_status,
 		virtual_mailbox_get_metadata,
