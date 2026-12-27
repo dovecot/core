@@ -220,7 +220,7 @@ static void client_handle_request(struct quota_client *client)
 			/* even over maximum quota */
 			case QUOTA_ALLOC_RESULT_OVER_QUOTA_LIMIT:
 				value = set->quota_status_toolarge;
-				if (value[0] == '\0')
+				if (value[0] != '\0')
 					break;
 				/* fall through */
 			case QUOTA_ALLOC_RESULT_OVER_QUOTA:
