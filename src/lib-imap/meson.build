@@ -58,6 +58,7 @@ test_deps = [
 ]
 
 tests = [
+  'imap-base-subject',
   'imap-bodystructure',
   'imap-date',
   'imap-envelope',

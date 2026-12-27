@@ -48,6 +48,7 @@ pkginc_libdir=$(pkgincludedir)
 pkginc_lib_HEADERS = $(headers)
 
 test_programs = \
+	test-imap-base-subject \
 	test-imap-bodystructure \
 	test-imap-date \
 	test-imap-envelope \
@@ -68,6 +69,10 @@ test_libs = \
 	$(LIBDOVECOT_TEST_LIBS)
 
 test_deps = $(noinst_LTLIBRARIES)
+
+test_imap_base_subject_SOURCES = test-imap-base-subject.c
+test_imap_base_subject_LDADD = imap-base-subject.lo ../lib-mail/libmail.la $(test_libs)
+test_imap_base_subject_DEPENDENCIES = $(test_deps) ../lib-mail/libmail.la
 
 test_imap_bodystructure_SOURCES = test-imap-bodystructure.c
 test_imap_bodystructure_LDADD = imap-bodystructure.lo imap-envelope.lo imap-quote.lo imap-parser.lo imap-arg.lo ../lib-mail/libmail.la $(test_libs)

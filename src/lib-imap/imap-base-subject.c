@@ -4,6 +4,7 @@
 
 #include "lib.h"
 #include "buffer.h"
+#include "str.h"
 #include "charset-utf8.h"
 #include "message-header-decode.h"
 #include "imap-base-subject.h"
@@ -205,6 +206,8 @@ const char *imap_get_base_subject_cased(pool_t pool, const char *subject,
 	   Convert all multiple spaces to a single space. */
 	message_header_decode_utf8((const unsigned char *)subject, subject_len,
 				   buf, uni_utf8_to_decomposed_titlecase);
+	/* The rest of the code handles the subject as a C string */
+	str_replace(buf, '\0', ' ');
 	buffer_append_c(buf, '\0');
 
 	pack_whitespace(buf);
