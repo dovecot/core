@@ -272,6 +272,34 @@ static void test_passdb_field_expansion(void)
 	test_end();
 }
 
+static void test_ssl_provider_expansion(void)
+{
+	test_begin("ssl_provider_expansion");
+
+	struct master_service_connection *conn = test_connection_create();
+	struct client *client = test_client_create(conn);
+	settings_var_expand_t *callback =
+		event_get_ptr(client->event,
+			      SETTINGS_EVENT_VAR_EXPAND_CALLBACK);
+	struct var_expand_params params;
+	const char *value, *error;
+
+	i_zero(&params);
+	callback(client, &params);
+
+	/* empty without TLS */
+	test_assert(t_var_expand("%{ssl:curve}", &params, &value, &error) == 0);
+	test_assert_strcmp(value, "");
+	/* unknown keys are errors */
+	test_assert(t_var_expand("%{ssl:unknown}", &params,
+				 &value, &error) < 0);
+	test_assert_strcmp(error, "ssl: Unsupported key 'unknown'");
+
+	client_unref(&client);
+
+	test_end();
+}
+
 static void test_settings_init(void)
 {
 	struct event *event = master_service_get_event(master_service);
@@ -298,6 +326,7 @@ int main(int argc, char **argv)
 		test_client_is_secured,
 		test_real_remote_ip_expansion,
 		test_passdb_field_expansion,
+		test_ssl_provider_expansion,
 		NULL
 	};
 	login_binary = &test_login_binary;

@@ -1262,8 +1262,28 @@ client_var_expand_func_passdb(const char *field_name, const char **value_r,
 	return 0;
 }
 
+static int
+client_var_expand_func_ssl(const char *key, const char **value_r,
+			   void *context, const char **error_r)
+{
+	struct client *client = context;
+	const char *value = NULL;
+
+	if (strcmp(key, "curve") == 0) {
+		if (client->ssl_iostream != NULL)
+			value = ssl_iostream_get_group(client->ssl_iostream);
+	} else {
+		*error_r = t_strdup_printf("Unsupported key '%s'", key);
+		return -1;
+	}
+
+	*value_r = value == NULL ? "" : value;
+	return 0;
+}
+
 static const struct var_expand_provider client_common_providers[] = {
 	{ .key = "passdb", client_var_expand_func_passdb },
+	{ .key = "ssl", client_var_expand_func_ssl },
 	VAR_EXPAND_TABLE_END
 };
 
