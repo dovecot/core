@@ -844,6 +844,18 @@ openssl_iostream_get_pfs(struct ssl_iostream *ssl_io)
 }
 
 static const char *
+openssl_iostream_get_group(struct ssl_iostream *ssl_io)
+{
+	if (!ssl_io->handshaked)
+		return NULL;
+#ifdef HAVE_SSL_get0_group_name
+	return SSL_get0_group_name(ssl_io->ssl);
+#else
+	return NULL;
+#endif
+}
+
+static const char *
 openssl_iostream_get_protocol_name(struct ssl_iostream *ssl_io)
 {
 	if (!ssl_io->handshaked)
@@ -1216,6 +1228,7 @@ static const struct iostream_ssl_vfuncs ssl_vfuncs = {
 	.get_last_error = openssl_iostream_get_last_error,
 	.get_cipher = openssl_iostream_get_cipher,
 	.get_pfs = openssl_iostream_get_pfs,
+	.get_group = openssl_iostream_get_group,
 	.get_protocol_name = openssl_iostream_get_protocol_name,
 	.get_protocol_version = openssl_iostream_get_protocol_version,
 	.get_ja3 = openssl_iostream_get_ja3,

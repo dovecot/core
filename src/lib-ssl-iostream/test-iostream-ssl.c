@@ -183,13 +183,15 @@ static void destroy_test_endpoint(struct test_endpoint **_ep)
 
 /* Run the handshake between a server and a client over the given contexts,
    which this function takes ownership of. On success *alpn_r is set to the
-   negotiated application protocol, or NULL if there was none. */
+   negotiated application protocol, or NULL if there was none, and *group_r to
+   the negotiated key exchange group, or NULL if it isn't known. */
 static int
 test_iostream_ssl_handshake_ctx(struct ssl_iostream_context *server_ctx,
 				const struct ssl_iostream_settings *server_set,
 				struct ssl_iostream_context *client_ctx,
 				const struct ssl_iostream_settings *client_set,
-				const char *hostname, const char **alpn_r)
+				const char *hostname, const char **alpn_r,
+				const char **group_r)
 {
 	const char *error;
 	struct test_endpoint *server, *client;
@@ -198,6 +200,8 @@ test_iostream_ssl_handshake_ctx(struct ssl_iostream_context *server_ctx,
 
 	if (alpn_r != NULL)
 		*alpn_r = NULL;
+	if (group_r != NULL)
+		*group_r = NULL;
 
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd) < 0)
 		i_fatal("socketpair() failed: %m");
@@ -265,6 +269,8 @@ test_iostream_ssl_handshake_ctx(struct ssl_iostream_context *server_ctx,
 		*alpn_r = t_strdup(ssl_iostream_get_application_protocol(
 					client->iostream));
 	}
+	if (ret == 0 && group_r != NULL)
+		*group_r = t_strdup(ssl_iostream_get_group(server->iostream));
 
 	i_stream_unref(&server->input);
 	o_stream_unref(&server->output);
@@ -297,7 +303,7 @@ static int test_iostream_ssl_handshake_real(struct ssl_iostream_settings *server
 	}
 	return test_iostream_ssl_handshake_ctx(server_ctx, server_set,
 					       client_ctx, client_set,
-					       hostname, NULL);
+					       hostname, NULL, NULL);
 }
 
 /* Handshake using contexts taken from the context cache, returning the
@@ -328,7 +334,7 @@ test_iostream_ssl_alpn_handshake(const struct ssl_iostream_settings *server_set,
 	}
 	return test_iostream_ssl_handshake_ctx(server_ctx, server_set,
 					       client_ctx, client_set,
-					       "localhost", proto_r);
+					       "localhost", proto_r, NULL);
 }
 
 static void test_iostream_ssl_context_cache_alpn(void)
@@ -391,6 +397,50 @@ static void test_iostream_ssl_context_cache_alpn(void)
 	io_loop_destroy(&ioloop);
 	ssl_iostream_context_cache_free();
 	settings_free(client_set);
+
+	test_end();
+}
+
+static void test_iostream_ssl_group(void)
+{
+	static const struct {
+		const char *curve_list;
+		const char *group;
+	} tests[] = {
+		{ "P-256", "secp256r1" },
+		{ "P-384", "secp384r1" },
+	};
+	struct ssl_iostream_settings server_set, *client_set;
+	struct ssl_iostream_context *server_ctx, *client_ctx;
+	struct ioloop *ioloop;
+	const char *error, *group;
+
+	test_begin("ssl: key exchange group");
+
+	ioloop = io_loop_create();
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		ssl_iostream_test_settings_server(&server_set);
+		server_set.curve_list = tests[i].curve_list;
+		client_set = ssl_iostream_test_settings_client();
+		client_set->allow_invalid_cert = TRUE;
+
+		if (ssl_iostream_context_init_server(&server_set, &server_ctx,
+						     &error) < 0)
+			i_fatal("server: %s", error);
+		if (ssl_iostream_context_init_client(client_set, &client_ctx,
+						     &error) < 0)
+			i_fatal("client: %s", error);
+		test_assert_idx(test_iostream_ssl_handshake_ctx(
+			server_ctx, &server_set, client_ctx, client_set,
+			"localhost", NULL, &group) == 0, i);
+#ifdef HAVE_SSL_get0_group_name
+		test_assert_strcmp_idx(group, tests[i].group, i);
+#else
+		test_assert_idx(group == NULL, i);
+#endif
+		settings_free(client_set);
+	}
+	io_loop_destroy(&ioloop);
 
 	test_end();
 }
@@ -1110,6 +1160,7 @@ int main(void)
 	static void (*const test_functions[])(void) = {
 		test_iostream_ssl_handshake,
 		test_iostream_ssl_context_cache_alpn,
+		test_iostream_ssl_group,
 		test_iostream_ssl_get_buffer_avail_size,
 		test_iostream_ssl_small_packets,
 		test_iostream_ssl_cork,

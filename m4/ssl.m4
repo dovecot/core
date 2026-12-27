@@ -106,6 +106,9 @@ AC_DEFUN([DOVECOT_SSL], [
   DOVECOT_CHECK_SSL_FUNC([SSL_CTX_set_current_cert])
   DOVECOT_CHECK_SSL_FUNC([SSL_CTX_set0_tmp_dh_pkey])
 
+  dnl OpenSSL 3.2
+  DOVECOT_CHECK_SSL_FUNC([SSL_get0_group_name])
+
   dnl LibreSSL
   DOVECOT_CHECK_SSL_FUNC([EVP_PKEY_check])
 

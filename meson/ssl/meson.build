@@ -63,6 +63,9 @@ functions = [
   'SSL_CTX_set_current_cert',
   'SSL_CTX_set0_tmp_dh_pkey',
 
+  # OpenSSL 3.2
+  'SSL_get0_group_name',
+
   # LibreSSL
   'EVP_PKEY_check',
   'OPENSSL_buf2hexstr',
