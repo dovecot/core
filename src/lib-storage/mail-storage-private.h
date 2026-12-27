@@ -522,6 +522,10 @@ struct mailbox {
 	/* The backend wants to skip checking if there are 0 messages before
 	   calling mailbox_list.delete_mailbox() */
 	bool delete_skip_empty_check:1;
+	/* The mails belong to other mailboxes: delete the mailbox and its
+	   attributes without expunging the mails. delete_skip_empty_check
+	   must be set as well. */
+	bool delete_skip_expunge:1;
 	/* Mailbox was already marked as deleted within this allocation. */
 	bool marked_deleted:1;
 	/* TRUE if this is an INBOX for this user */

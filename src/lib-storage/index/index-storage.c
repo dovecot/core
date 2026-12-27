@@ -839,14 +839,23 @@ int index_storage_mailbox_delete_pre(struct mailbox *box)
 	}
 
 	/* we can't easily atomically delete all mails and the mailbox. so:
-	   1) expunge all mails
+	   1) expunge all mails (unless delete_skip_expunge)
 	   2) mark the mailbox deleted (modifications after this will fail)
 	   3) check if a race condition between 1) and 2) added any mails:
 	     yes) abort and undelete mailbox
 	     no) finish deleting the mailbox
 	*/
 
-	if (!box->deleting_must_be_empty) {
+	if (box->delete_skip_expunge) {
+		i_assert(box->delete_skip_empty_check);
+		/* A sync that fails only after the mailbox is marked deleted
+		   leaves it unusable, so sync first. */
+		if (mailbox_sync(box, MAILBOX_SYNC_FLAG_FULL_READ) < 0)
+			return -1;
+		if (!box->deleting_must_be_empty &&
+		    mailbox_delete_attributes(box) < 0)
+			return -1;
+	} else if (!box->deleting_must_be_empty) {
 		if (mailbox_expunge_all_data(box) < 0)
 			return -1;
 	}
