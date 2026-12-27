@@ -471,6 +471,62 @@ http_client_request_lookup_header_pos(struct http_client_request *req,
 }
 
 static void
+http_client_request_update_header_flag(struct http_client_request *req,
+				       const char *key, bool present)
+{
+	size_t key_pos, value_pos, next_pos;
+
+	switch (key[0]) {
+	case 'a': case 'A':
+		if (strcasecmp(key, "Authorization") == 0)
+			req->have_hdr_authorization = present;
+		break;
+	case 'c': case 'C':
+		if (strcasecmp(key, "Connection") == 0)
+			req->have_hdr_connection = present;
+		else if (strcasecmp(key, "Content-Length") == 0) {
+			if (present)
+				req->have_hdr_body_spec = TRUE;
+			else if (!http_client_request_lookup_header_pos(
+					req, "Transfer-Encoding",
+					&key_pos, &value_pos, &next_pos))
+				req->have_hdr_body_spec = FALSE;
+		}
+		break;
+	case 'd': case 'D':
+		if (strcasecmp(key, "Date") == 0)
+			req->have_hdr_date = present;
+		break;
+	case 'e': case 'E':
+		if (strcasecmp(key, "Expect") == 0)
+			req->have_hdr_expect = present;
+		break;
+	case 'h': case 'H':
+		if (strcasecmp(key, "Host") == 0)
+			req->have_hdr_host = present;
+		break;
+	case 'p': case 'P':
+		if (present)
+			i_assert(strcasecmp(key, "Proxy-Authorization") != 0);
+		break;
+	case 't': case 'T':
+		if (strcasecmp(key, "Transfer-Encoding") == 0) {
+			if (present)
+				req->have_hdr_body_spec = TRUE;
+			else if (!http_client_request_lookup_header_pos(
+					req, "Content-Length",
+					&key_pos, &value_pos, &next_pos))
+				req->have_hdr_body_spec = FALSE;
+		}
+		break;
+	case 'u': case 'U':
+		if (strcasecmp(key, "User-Agent") == 0)
+			req->have_hdr_user_agent = present;
+		break;
+	}
+}
+
+static void
 http_client_request_add_header_full(struct http_client_request *req,
 				    const char *key, const char *value,
 				    bool replace_existing)
@@ -486,41 +542,7 @@ http_client_request_add_header_full(struct http_client_request *req,
 	i_assert(strpbrk(value, "\r\n") == NULL);
 
 	/* Mark presence of special headers */
-	switch (key[0]) {
-	case 'a': case 'A':
-		if (strcasecmp(key, "Authorization") == 0)
-			req->have_hdr_authorization = TRUE;
-		break;
-	case 'c': case 'C':
-		if (strcasecmp(key, "Connection") == 0)
-			req->have_hdr_connection = TRUE;
-		else if (strcasecmp(key, "Content-Length") == 0)
-			req->have_hdr_body_spec = TRUE;
-		break;
-	case 'd': case 'D':
-		if (strcasecmp(key, "Date") == 0)
-			req->have_hdr_date = TRUE;
-		break;
-	case 'e': case 'E':
-		if (strcasecmp(key, "Expect") == 0)
-			req->have_hdr_expect = TRUE;
-		break;
-	case 'h': case 'H':
-		if (strcasecmp(key, "Host") == 0)
-			req->have_hdr_host = TRUE;
-		break;
-	case 'p': case 'P':
-		i_assert(strcasecmp(key, "Proxy-Authorization") != 0);
-		break;
-	case 't': case 'T':
-		if (strcasecmp(key, "Transfer-Encoding") == 0)
-			req->have_hdr_body_spec = TRUE;
-		break;
-	case 'u': case 'U':
-		if (strcasecmp(key, "User-Agent") == 0)
-			req->have_hdr_user_agent = TRUE;
-		break;
-	}
+	http_client_request_update_header_flag(req, key, TRUE);
 	if (req->headers == NULL)
 		req->headers = str_new(default_pool, 256);
 	if (!http_client_request_lookup_header_pos(req, key, &key_pos,
@@ -545,19 +567,29 @@ void http_client_request_add_missing_header(struct http_client_request *req,
 	http_client_request_add_header_full(req, key, value, FALSE);
 }
 
-void http_client_request_remove_header(struct http_client_request *req,
-				       const char *key)
+static void
+http_client_request_remove_header_internal(struct http_client_request *req,
+					   const char *key)
 {
 	size_t key_pos, value_pos, next_pos;
 
+	if (!http_client_request_lookup_header_pos(req, key, &key_pos,
+						   &value_pos, &next_pos))
+		return;
+
+	str_delete(req->headers, key_pos, next_pos - key_pos);
+	http_client_request_update_header_flag(req, key, FALSE);
+}
+
+void http_client_request_remove_header(struct http_client_request *req,
+				       const char *key)
+{
 	i_assert(req->state == HTTP_REQUEST_STATE_NEW ||
 		 /* Allow calling for retries */
 		 req->state == HTTP_REQUEST_STATE_GOT_RESPONSE ||
 		 req->state == HTTP_REQUEST_STATE_ABORTED);
 
-	if (http_client_request_lookup_header_pos(req, key, &key_pos,
-						  &value_pos, &next_pos))
-		str_delete(req->headers, key_pos, next_pos - key_pos);
+	http_client_request_remove_header_internal(req, key);
 }
 
 const char *http_client_request_lookup_header(struct http_client_request *req,
@@ -1909,6 +1941,43 @@ http_client_request_reset(struct http_client_request *req, bool rewind,
 	return 0;
 }
 
+static bool
+http_client_host_to_ip(const struct uri_host *host, struct ip_addr *ip_r)
+{
+	if (host->ip.family != 0) {
+		*ip_r = host->ip;
+		return TRUE;
+	}
+	return host->name != NULL && net_addr2ip(host->name, ip_r) == 0;
+}
+
+/* Compare two hosts for same-origin checks: IP literals (including bracketed
+   IPv6 literals) are normalized to struct ip_addr; DNS names are compared
+   case-insensitively without stripping trailing dots (fail-closed). */
+static bool
+http_client_host_equals(const struct uri_host *host1,
+			const struct uri_host *host2)
+{
+	struct ip_addr ip1, ip2;
+	bool have_ip1 = http_client_host_to_ip(host1, &ip1);
+	bool have_ip2 = http_client_host_to_ip(host2, &ip2);
+
+	if (have_ip1 || have_ip2)
+		return have_ip1 && have_ip2 && net_ip_compare(&ip1, &ip2);
+
+	return host1->name != NULL && host2->name != NULL &&
+	       strcasecmp(host1->name, host2->name) == 0;
+}
+
+static bool
+http_client_url_same_origin(const struct http_url *url1,
+			    const struct http_url *url2)
+{
+	return url1->have_ssl == url2->have_ssl &&
+	       http_url_get_port(url1) == http_url_get_port(url2) &&
+	       http_client_host_equals(&url1->host, &url2->host);
+}
+
 void http_client_request_redirect(struct http_client_request *req,
 				  unsigned int status, const char *location)
 {
@@ -1955,6 +2024,17 @@ void http_client_request_redirect(struct http_client_request *req,
 		return;
 	}
 
+	if (!http_client_url_same_origin(&req->origin_url, url)) {
+		/* Clear Authorization, Cookie, Host, and implicit Basic auth
+		   credentials when scheme, effective port, or host changes
+		   (RFC 9110, Section 15.4). */
+		http_client_request_remove_header_internal(req, "Authorization");
+		http_client_request_remove_header_internal(req, "Cookie");
+		http_client_request_remove_header_internal(req, "Host");
+		req->username = NULL;
+		req->password = NULL;
+	}
+
 	target = http_url_create_target(url);
 
 	http_url_copy(req->pool, &req->origin_url, url);
@@ -1972,23 +2052,47 @@ void http_client_request_redirect(struct http_client_request *req,
 	req->label = p_strdup_printf(req->pool, "[%s %s%s]",
 				     req->method, origin_url, req->target);
 
-	/* RFC 7231, Section 6.4.4:
+	/* RFC 9110, Section 15.4.4:
 
 	   -> A 303 `See Other' redirect status response is handled a bit
 	   differently. Basically, the response content is located elsewhere,
 	   but the original (POST) request is handled already.
 	 */
-	if (status == 303 && strcasecmp(req->method, "HEAD") != 0 &&
-	    strcasecmp(req->method, "GET") != 0) {
-		// FIXME: should we provide the means to skip this step? The
-		// original request was already handled at this point.
-		req->method = p_strdup(req->pool, "GET");
+	if (status == 303) {
+		if (strcasecmp(req->method, "HEAD") != 0 &&
+		    strcasecmp(req->method, "GET") != 0) {
+			// FIXME: should we provide the means to skip this step?
+			// The original request was already handled at this point.
+			req->method = p_strdup(req->pool, "GET");
+		}
 
-		/* drop payload */
+		/* drop payload and content-specific headers (RFC 9110, 15.4) */
 		i_stream_unref(&req->payload_input);
 		req->payload_size = 0;
 		req->payload_offset = 0;
+		req->payload_chunked = FALSE;
+		req->payload_empty = FALSE;
+		req->payload_sync = FALSE;
+		http_client_request_remove_header_internal(req, "Content-Length");
+		http_client_request_remove_header_internal(req, "Transfer-Encoding");
+		http_client_request_remove_header_internal(req, "Content-Type");
+		http_client_request_remove_header_internal(req, "Content-Encoding");
+		http_client_request_remove_header_internal(req, "Content-Language");
+		http_client_request_remove_header_internal(req, "Content-Location");
+		http_client_request_remove_header_internal(req, "Digest");
+		http_client_request_remove_header_internal(req, "Last-Modified");
+		http_client_request_remove_header_internal(req, "Expect");
 	}
+
+	/* Reset derived proxy routing state so http_client_request_do_submit()
+	   re-evaluates direct vs. proxied submission while preserving explicit
+	   per-request proxy overrides. */
+	if (req->host_url == &req->origin_url ||
+	    req->host_url == &req->client->set->proxy_url)
+		req->host_url = NULL;
+	if (req->host_socket == req->client->set->proxy_socket_path)
+		req->host_socket = NULL;
+	req->ssl_tunnel = FALSE;
 
 	/* Resubmit */
 	req->state = HTTP_REQUEST_STATE_NEW;

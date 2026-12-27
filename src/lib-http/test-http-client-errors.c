@@ -726,6 +726,483 @@ static void test_unseekable_redirect(void)
 }
 
 /*
+ * Redirect security
+ */
+
+/* server */
+
+struct _redirect_sec_sctx {
+	bool got_req_line;
+	bool saw_auth;
+	bool saw_cookie;
+	bool saw_host;
+	bool saw_body_hdr;
+	bool saw_content_len;
+	bool saw_content_type;
+	bool saw_content_enc;
+	bool saw_expect;
+	bool bad_req_line;
+	bool saw_expected_host;
+	unsigned int host_count;
+	bool is_second_req;
+};
+
+static int test_redirect_sec_init(struct server_connection *conn)
+{
+	struct _redirect_sec_sctx *ctx =
+		p_new(conn->pool, struct _redirect_sec_sctx, 1);
+	conn->context = ctx;
+	return 0;
+}
+
+static void test_redirect_cross_origin_input(struct server_connection *conn)
+{
+	struct _redirect_sec_sctx *ctx = conn->context;
+	const char *line;
+	string_t *resp;
+
+	while ((line = i_stream_read_next_line(conn->conn.input)) != NULL) {
+		if (*line == '\0')
+			break;
+		if (!ctx->got_req_line) {
+			ctx->got_req_line = TRUE;
+			if (server_index == 0) {
+				if (strcmp(line, "GET /secret HTTP/1.1") != 0)
+					ctx->bad_req_line = TRUE;
+			} else if (server_index == 1) {
+				if (strcmp(line, "GET /target HTTP/1.1") != 0)
+					ctx->bad_req_line = TRUE;
+			}
+		} else if (server_index == 0) {
+			if (strcmp(line, "Authorization: Bearer leak-me") == 0)
+				ctx->saw_auth = TRUE;
+			else if (strcmp(line, "Cookie: sid=leak-me") == 0)
+				ctx->saw_cookie = TRUE;
+			else if (strcmp(line, "Host: old-origin.invalid") == 0)
+				ctx->saw_host = TRUE;
+		} else if (server_index == 1) {
+			if (strncasecmp(line, "Authorization:", 14) == 0)
+				ctx->saw_auth = TRUE;
+			else if (strncasecmp(line, "Cookie:", 7) == 0)
+				ctx->saw_cookie = TRUE;
+			else if (strncasecmp(line, "Host:", 5) == 0) {
+				const char *expected = t_strdup_printf(
+					"Host: %s:%u",
+					net_ip2addr(&bind_ip), bind_ports[1]);
+				ctx->host_count++;
+				if (strcmp(line, expected) == 0)
+					ctx->saw_expected_host = TRUE;
+			}
+		}
+	}
+	if (line == NULL)
+		return;
+
+	resp = t_str_new(256);
+	if (server_index == 0) {
+		if (!ctx->bad_req_line && ctx->saw_auth &&
+		    ctx->saw_cookie && ctx->saw_host) {
+			str_printfa(resp,
+				    "HTTP/1.1 302 Found\r\n"
+				    "Location: http://%s:%u/target\r\n"
+				    "Content-Length: 0\r\n"
+				    "Connection: close\r\n"
+				    "\r\n",
+				    net_ip2addr(&bind_ip), bind_ports[1]);
+		} else {
+			str_printfa(resp,
+				    "HTTP/1.1 500 BadInitial bad_line=%d auth=%d cookie=%d host=%d\r\n"
+				    "Content-Length: 0\r\n"
+				    "Connection: close\r\n"
+				    "\r\n",
+				    ctx->bad_req_line ? 1 : 0,
+				    ctx->saw_auth ? 1 : 0,
+				    ctx->saw_cookie ? 1 : 0,
+				    ctx->saw_host ? 1 : 0);
+		}
+	} else if (!ctx->bad_req_line && !ctx->saw_auth && !ctx->saw_cookie &&
+		   ctx->host_count == 1 && ctx->saw_expected_host) {
+		str_append(resp,
+			   "HTTP/1.1 200 OK\r\n"
+			   "Content-Length: 2\r\n"
+			   "Connection: close\r\n"
+			   "\r\n"
+			   "OK");
+	} else {
+		str_printfa(resp,
+			    "HTTP/1.1 500 Leaked bad_line=%d auth=%d cookie=%d host_ok=%d\r\n"
+			    "Content-Length: 0\r\n"
+			    "Connection: close\r\n"
+			    "\r\n",
+			    ctx->bad_req_line ? 1 : 0,
+			    ctx->saw_auth ? 1 : 0,
+			    ctx->saw_cookie ? 1 : 0,
+			    ctx->saw_expected_host ? 1 : 0);
+	}
+	o_stream_nsend(conn->conn.output, str_data(resp), str_len(resp));
+	server_connection_deinit(&conn);
+}
+
+static void test_server_redirect_cross_origin(unsigned int index)
+{
+	test_server_init = test_redirect_sec_init;
+	test_server_input = test_redirect_cross_origin_input;
+	test_server_run(index);
+}
+
+static void test_redirect_cross_origin_basic_input(struct server_connection *conn)
+{
+	struct _redirect_sec_sctx *ctx = conn->context;
+	const char *line;
+	string_t *resp;
+
+	while ((line = i_stream_read_next_line(conn->conn.input)) != NULL) {
+		if (*line == '\0')
+			break;
+		if (!ctx->got_req_line) {
+			ctx->got_req_line = TRUE;
+			if (server_index == 0 &&
+			    strcmp(line, "GET /basic HTTP/1.1") != 0)
+				ctx->bad_req_line = TRUE;
+			else if (server_index == 1 &&
+				 strcmp(line, "GET /target HTTP/1.1") != 0)
+				ctx->bad_req_line = TRUE;
+		} else if (server_index == 0) {
+			if (strncasecmp(line, "Authorization: Basic ", 21) == 0)
+				ctx->saw_auth = TRUE;
+		} else if (server_index == 1) {
+			if (strncasecmp(line, "Authorization:", 14) == 0)
+				ctx->saw_auth = TRUE;
+		}
+	}
+	if (line == NULL)
+		return;
+
+	resp = t_str_new(256);
+	if (server_index == 0) {
+		if (!ctx->bad_req_line && ctx->saw_auth) {
+			str_printfa(resp,
+				    "HTTP/1.1 302 Found\r\n"
+				    "Location: http://%s:%u/target\r\n"
+				    "Content-Length: 0\r\n"
+				    "Connection: close\r\n"
+				    "\r\n",
+				    net_ip2addr(&bind_ip), bind_ports[1]);
+		} else {
+			str_printfa(resp,
+				    "HTTP/1.1 500 BadInitialBasic bad_line=%d auth=%d\r\n"
+				    "Content-Length: 0\r\n"
+				    "Connection: close\r\n"
+				    "\r\n",
+				    ctx->bad_req_line ? 1 : 0,
+				    ctx->saw_auth ? 1 : 0);
+		}
+	} else if (!ctx->bad_req_line && !ctx->saw_auth) {
+		str_append(resp,
+			   "HTTP/1.1 200 OK\r\n"
+			   "Content-Length: 2\r\n"
+			   "Connection: close\r\n"
+			   "\r\n"
+			   "OK");
+	} else {
+		str_printfa(resp,
+			    "HTTP/1.1 500 LeakedBasic bad_line=%d auth=%d\r\n"
+			    "Content-Length: 0\r\n"
+			    "Connection: close\r\n"
+			    "\r\n",
+			    ctx->bad_req_line ? 1 : 0,
+			    ctx->saw_auth ? 1 : 0);
+	}
+	o_stream_nsend(conn->conn.output, str_data(resp), str_len(resp));
+	server_connection_deinit(&conn);
+}
+
+static void test_server_redirect_cross_origin_basic(unsigned int index)
+{
+	test_server_init = test_redirect_sec_init;
+	test_server_input = test_redirect_cross_origin_basic_input;
+	test_server_run(index);
+}
+
+static void test_redirect_same_origin_input(struct server_connection *conn)
+{
+	struct _redirect_sec_sctx *ctx = conn->context;
+	const char *line;
+	string_t *resp;
+
+	while ((line = i_stream_read_next_line(conn->conn.input)) != NULL) {
+		if (*line == '\0')
+			break;
+		if (!ctx->got_req_line) {
+			ctx->got_req_line = TRUE;
+			if (strcmp(line, "GET /same-origin HTTP/1.1") == 0)
+				ctx->is_second_req = TRUE;
+			else if (strcmp(line, "GET /start HTTP/1.1") != 0)
+				ctx->bad_req_line = TRUE;
+		} else {
+			if (strcmp(line, "Authorization: Bearer keep-me") == 0)
+				ctx->saw_auth = TRUE;
+			else if (strcmp(line, "Cookie: sid=keep-me") == 0)
+				ctx->saw_cookie = TRUE;
+		}
+	}
+	if (line == NULL)
+		return;
+
+	resp = t_str_new(256);
+	if (!ctx->is_second_req && !ctx->bad_req_line &&
+	    ctx->saw_auth && ctx->saw_cookie) {
+		str_printfa(resp,
+			    "HTTP/1.1 302 Found\r\n"
+			    "Location: http://%s:%u/same-origin\r\n"
+			    "Content-Length: 0\r\n"
+			    "Connection: close\r\n"
+			    "\r\n",
+			    net_ip2addr(&bind_ip), bind_ports[0]);
+	} else if (ctx->is_second_req && ctx->saw_auth && ctx->saw_cookie) {
+		str_append(resp,
+			   "HTTP/1.1 200 OK\r\n"
+			   "Content-Length: 2\r\n"
+			   "Connection: close\r\n"
+			   "\r\n"
+			   "OK");
+	} else {
+		str_printfa(resp,
+			    "HTTP/1.1 500 Unexpected bad_line=%d second=%d auth=%d cookie=%d\r\n"
+			    "Content-Length: 0\r\n"
+			    "Connection: close\r\n"
+			    "\r\n",
+			    ctx->bad_req_line ? 1 : 0,
+			    ctx->is_second_req ? 1 : 0,
+			    ctx->saw_auth ? 1 : 0,
+			    ctx->saw_cookie ? 1 : 0);
+	}
+	o_stream_nsend(conn->conn.output, str_data(resp), str_len(resp));
+	server_connection_deinit(&conn);
+}
+
+static void test_server_redirect_same_origin(unsigned int index)
+{
+	test_server_init = test_redirect_sec_init;
+	test_server_input = test_redirect_same_origin_input;
+	test_server_run(index);
+}
+
+static void test_redirect_303_input(struct server_connection *conn)
+{
+	struct _redirect_sec_sctx *ctx = conn->context;
+	const char *line;
+	string_t *resp;
+
+	while ((line = i_stream_read_next_line(conn->conn.input)) != NULL) {
+		if (*line == '\0')
+			break;
+		if (!ctx->got_req_line) {
+			ctx->got_req_line = TRUE;
+			if (server_index == 0) {
+				if (strcmp(line, "POST /submit HTTP/1.1") != 0)
+					ctx->bad_req_line = TRUE;
+			} else if (server_index == 1) {
+				if (strcmp(line, "GET /after-303 HTTP/1.1") != 0)
+					ctx->bad_req_line = TRUE;
+			}
+		} else if (server_index == 0) {
+			if (strcmp(line, "Content-Length: 5") == 0)
+				ctx->saw_content_len = TRUE;
+			else if (strcmp(line, "Content-Type: text/plain") == 0)
+				ctx->saw_content_type = TRUE;
+			else if (strcmp(line, "Content-Encoding: identity") == 0)
+				ctx->saw_content_enc = TRUE;
+			else if (strcmp(line, "Expect: 100-continue") == 0)
+				ctx->saw_expect = TRUE;
+		} else if (server_index == 1) {
+			if (strncasecmp(line, "Content-Length:", 15) == 0 ||
+			    strncasecmp(line, "Transfer-Encoding:", 18) == 0 ||
+			    strncasecmp(line, "Content-Type:", 13) == 0 ||
+			    strncasecmp(line, "Content-Encoding:", 17) == 0)
+				ctx->saw_body_hdr = TRUE;
+			else if (strncasecmp(line, "Expect:", 7) == 0)
+				ctx->saw_expect = TRUE;
+		}
+	}
+	if (line == NULL)
+		return;
+
+	resp = t_str_new(256);
+	if (server_index == 0) {
+		if (!ctx->bad_req_line && ctx->saw_content_len &&
+		    ctx->saw_content_type && ctx->saw_content_enc &&
+		    ctx->saw_expect) {
+			str_printfa(resp,
+				    "HTTP/1.1 303 See Other\r\n"
+				    "Location: http://%s:%u/after-303\r\n"
+				    "Content-Length: 0\r\n"
+				    "Connection: close\r\n"
+				    "\r\n",
+				    net_ip2addr(&bind_ip), bind_ports[1]);
+		} else {
+			str_printfa(resp,
+				    "HTTP/1.1 500 BadInitial303 bad_line=%d cl=%d ct=%d ce=%d exp=%d\r\n"
+				    "Content-Length: 0\r\n"
+				    "Connection: close\r\n"
+				    "\r\n",
+				    ctx->bad_req_line ? 1 : 0,
+				    ctx->saw_content_len ? 1 : 0,
+				    ctx->saw_content_type ? 1 : 0,
+				    ctx->saw_content_enc ? 1 : 0,
+				    ctx->saw_expect ? 1 : 0);
+		}
+	} else if (!ctx->bad_req_line && !ctx->saw_body_hdr && !ctx->saw_expect) {
+		str_append(resp,
+			   "HTTP/1.1 200 OK\r\n"
+			   "Content-Length: 2\r\n"
+			   "Connection: close\r\n"
+			   "\r\n"
+			   "OK");
+	} else {
+		str_printfa(resp,
+			    "HTTP/1.1 500 Bad303 bad_line=%d body_hdr=%d expect=%d\r\n"
+			    "Content-Length: 0\r\n"
+			    "Connection: close\r\n"
+			    "\r\n",
+			    ctx->bad_req_line ? 1 : 0,
+			    ctx->saw_body_hdr ? 1 : 0,
+			    ctx->saw_expect ? 1 : 0);
+	}
+	o_stream_nsend(conn->conn.output, str_data(resp), str_len(resp));
+	server_connection_deinit(&conn);
+}
+
+static void test_server_redirect_303(unsigned int index)
+{
+	test_server_init = test_redirect_sec_init;
+	test_server_input = test_redirect_303_input;
+	test_server_run(index);
+}
+
+/* client */
+
+static void
+test_client_redirect_ok_response(const struct http_response *resp,
+				 void *context ATTR_UNUSED)
+{
+	test_client_assert_response(resp, resp->status == 200);
+	io_loop_stop(ioloop);
+}
+
+static bool
+test_client_redirect_cross_origin(const struct http_client_settings *client_set)
+{
+	struct http_client_request *hreq;
+
+	http_client = http_client_init(client_set, client_event);
+
+	hreq = http_client_request(
+		http_client, "GET", net_ip2addr(&bind_ip), "/secret",
+		test_client_redirect_ok_response, NULL);
+	http_client_request_set_port(hreq, bind_ports[0]);
+	http_client_request_add_header(hreq, "Authorization", "Bearer leak-me");
+	http_client_request_add_header(hreq, "Cookie", "sid=leak-me");
+	http_client_request_add_header(hreq, "Host", "old-origin.invalid");
+	http_client_request_submit(hreq);
+
+	return TRUE;
+}
+
+static bool
+test_client_redirect_cross_origin_basic(const struct http_client_settings *client_set)
+{
+	struct http_client_request *hreq;
+
+	http_client = http_client_init(client_set, client_event);
+
+	hreq = http_client_request(
+		http_client, "GET", net_ip2addr(&bind_ip), "/basic",
+		test_client_redirect_ok_response, NULL);
+	http_client_request_set_port(hreq, bind_ports[0]);
+	http_client_request_set_auth_simple(hreq, "alice", "secret");
+	http_client_request_submit(hreq);
+
+	return TRUE;
+}
+
+static bool
+test_client_redirect_same_origin(const struct http_client_settings *client_set)
+{
+	struct http_client_request *hreq;
+
+	http_client = http_client_init(client_set, client_event);
+
+	hreq = http_client_request(
+		http_client, "GET", net_ip2addr(&bind_ip), "/start",
+		test_client_redirect_ok_response, NULL);
+	http_client_request_set_port(hreq, bind_ports[0]);
+	http_client_request_add_header(hreq, "Authorization", "Bearer keep-me");
+	http_client_request_add_header(hreq, "Cookie", "sid=keep-me");
+	http_client_request_submit(hreq);
+
+	return TRUE;
+}
+
+static bool
+test_client_redirect_303(const struct http_client_settings *client_set)
+{
+	struct http_client_request *hreq;
+	struct istream *input;
+
+	http_client = http_client_init(client_set, client_event);
+
+	hreq = http_client_request(
+		http_client, "POST", net_ip2addr(&bind_ip), "/submit",
+		test_client_redirect_ok_response, NULL);
+	http_client_request_set_port(hreq, bind_ports[0]);
+	input = i_stream_create_from_data("hello", 5);
+	http_client_request_set_payload(hreq, input, TRUE);
+	i_stream_unref(&input);
+	http_client_request_add_header(hreq, "Content-Length", "5");
+	http_client_request_add_header(hreq, "Content-Type", "text/plain");
+	http_client_request_add_header(hreq, "Content-Encoding", "identity");
+	http_client_request_add_header(hreq, "Expect", "100-continue");
+	http_client_request_submit(hreq);
+
+	return TRUE;
+}
+
+/* test */
+
+static void test_redirect_security(void)
+{
+	struct http_client_settings http_client_set;
+
+	test_client_defaults(&http_client_set);
+	http_client_set.request_max_redirects = 2;
+
+	test_begin("redirect security: cross-origin strips headers");
+	test_run_client_server(&http_client_set,
+			       test_client_redirect_cross_origin,
+			       test_server_redirect_cross_origin, 2, NULL);
+	test_end();
+
+	test_begin("redirect security: cross-origin strips basic auth");
+	test_run_client_server(&http_client_set,
+			       test_client_redirect_cross_origin_basic,
+			       test_server_redirect_cross_origin_basic, 2, NULL);
+	test_end();
+
+	test_begin("redirect security: same-origin preserves credentials");
+	test_run_client_server(&http_client_set,
+			       test_client_redirect_same_origin,
+			       test_server_redirect_same_origin, 1, NULL);
+	test_end();
+
+	test_begin("redirect security: 303 strips body headers");
+	test_run_client_server(&http_client_set,
+			       test_client_redirect_303,
+			       test_server_redirect_303, 2, NULL);
+	test_end();
+}
+
+/*
  * Unseekable retry
  */
 
@@ -3539,6 +4016,7 @@ static void (*const test_functions[])(void) = {
 	test_connection_timed_out,
 	test_invalid_redirect,
 	test_unseekable_redirect,
+	test_redirect_security,
 	test_unseekable_retry,
 	test_broken_payload,
 	test_retry_payload,
