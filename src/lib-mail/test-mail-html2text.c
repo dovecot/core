@@ -16,6 +16,9 @@ static const struct {
 	  "a&<\xE2\x99\xA3>b" },
 	{ "&", "" },
 	{ "&amp", "" },
+	/* Treat form feed like other whitespace in broken entities. */
+	{ "a&bad\f;b", "abad\f;b" },
+	{ "a&bad\t;b", "abad\t;b" },
 
 	{ "a<style>stylesheet is ignored</style>b",
 	  "a b" },
@@ -23,6 +26,9 @@ static const struct {
 	  "a b c" },
 	{ "a<!--x <p foo=\"bar\">commented tags ignored also</p> y-->b",
 	  "ab" },
+	/* Preserve the tolerant comment-end handling for whitespace. */
+	{ "a<!--hidden--\f>b", "ab" },
+	{ "a<!--hidden--\t>b", "ab" },
 	{ "a<script>javascript <p>foo</p> ignored</script>b",
 	  "a b" },
 	{ "a<scripta>b</scripta>c",
@@ -31,6 +37,12 @@ static const struct {
 	  "a b" },
 	{ "a<![CDATA[<style>]] >b</style>]]>c",
 	  "a<style>]] >b</style>c" },
+
+	/* Treat form feed as HTML whitespace. */
+	{ "<script\f>hidden</script><p>visible</p>", "visible " },
+	{ "<style\f>hidden</style><p>visible</p>", "visible " },
+	{ "<blockquote\f>hidden</blockquote><p>visible</p>",
+	  "visible " },
 
 	{ "a<foo", "a" },
 	{ "a<blockquote", "a" },

@@ -9,7 +9,8 @@
 /* Zero-width space (&#x200B;) apparently also belongs here, but that gets a
    bit tricky to handle.. is it actually used anywhere? */
 #define HTML_WHITESPACE(c) \
-	((c) == ' ' || (c) == '\t' || (c) == '\r' || (c) == '\n')
+	((c) == ' ' || (c) == '\t' || (c) == '\r' || \
+	 (c) == '\n' || (c) == '\f')
 
 enum html_state {
 	/* regular text */
