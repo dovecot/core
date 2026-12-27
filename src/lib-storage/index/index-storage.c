@@ -755,6 +755,20 @@ mailbox_delete_all_attributes(struct mailbox_transaction_context *t,
 	return ret;
 }
 
+static int mailbox_delete_attributes(struct mailbox *box)
+{
+	struct mailbox_transaction_context *t;
+	int ret = 0;
+
+	t = mailbox_transaction_begin(box, 0, __func__);
+	if (mailbox_delete_all_attributes(t, MAIL_ATTRIBUTE_TYPE_PRIVATE) < 0 ||
+	    mailbox_delete_all_attributes(t, MAIL_ATTRIBUTE_TYPE_SHARED) < 0)
+		ret = -1;
+	if (mailbox_transaction_commit(&t) < 0)
+		ret = -1;
+	return ret;
+}
+
 static int mailbox_expunge_all_data(struct mailbox *box)
 {
 	struct mailbox_transaction_context *t;
@@ -790,11 +804,7 @@ static int mailbox_expunge_all_data(struct mailbox *box)
 	mail_search_seqset_iter_deinit(&seqset_iter);
 	mail_search_args_unref(&search_args);
 
-	t = mailbox_transaction_begin(box, 0, __func__);
-	if (mailbox_delete_all_attributes(t, MAIL_ATTRIBUTE_TYPE_PRIVATE) < 0 ||
-	    mailbox_delete_all_attributes(t, MAIL_ATTRIBUTE_TYPE_SHARED) < 0)
-		ret = -1;
-	if (mailbox_transaction_commit(&t) < 0)
+	if (mailbox_delete_attributes(box) < 0)
 		ret = -1;
 
 	/* sync to actually perform the expunges */
