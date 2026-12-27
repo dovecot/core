@@ -44,6 +44,39 @@ static const struct {
 	{ "<blockquote\f>hidden</blockquote><p>visible</p>",
 	  "visible " },
 
+	/* Quotes outside quoted attribute values must not swallow text. */
+	{ "<p title=\"x\"\">visible</p>", "visible " },
+	{ "<p title='x''>visible</p>", "visible " },
+	{ "<p title=x\"y>visible</p>", "visible " },
+	{ "<p title=x'y>visible</p>", "visible " },
+	{ "<p title=x=y\"z>visible</p>", "visible " },
+	{ "<p title=\"x\"\"><b>visible</b><i>second</i></p>",
+	  "visible second " },
+	{ "<p title = \"a>b\">visible</p>", "visible " },
+	{ "<p title='a>b'>visible</p>", "visible " },
+	{ "<p title=x=y>visible</p>", "visible " },
+	{ "<p title=x class=\"a>b\">visible</p>", "visible " },
+	{ "<!DOCTYPE html PUBLIC \"a>b\" \"c\"><p>visible</p>",
+	  "visible " },
+	/* Keep declaration handling local to the declaration itself. */
+	{ "<!DOCTYPE html PUBLIC \"a>b\" \"c\">"
+	  "<p title=x\"y>visible</p>", "visible " },
+	{ "<?example \"a>b\"?><p title=x\"y>visible</p>", "visible " },
+	/* Skip the leading slash before parsing the end tag's name. */
+	{ "<p>first</custom=\"x>second</p>", "first second " },
+	{ "<p title=\"hidden\">visible</p>", "visible " },
+	{ "<p title=\f\"a>b\">visible</p>", "visible " },
+	{ "<p title=x\fclass=\"a>b\">visible</p>", "visible " },
+	/* Distinguish attribute names, tag names, and value starts. */
+	{ "<p =\"x>visible</p>", "visible " },
+	{ "<custom=\"x>visible</custom>", "visible " },
+	{ "<p title=\"x\"class=\"a>b\">visible</p>", "visible " },
+	{ "<p title=x/y class=\"a>b\">visible</p>", "visible " },
+	{ "<p title \t =\n 'a>b'>visible</p>", "visible " },
+	{ "<p title=>visible</p>", "visible " },
+	{ "<p checked title=\"a>b\">visible</p>", "visible " },
+	{ "<p checked ' title=\"a>b\">visible</p>", "visible " },
+
 	{ "a<foo", "a" },
 	{ "a<blockquote", "a" },
 	{ "a<blockquote>foo</blockquote", "a " },
