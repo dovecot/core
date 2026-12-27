@@ -1,7 +1,6 @@
 /* Copyright (c) Dovecot authors, see top-level COPYING file */
 
-/* Implemented against draft-ietf-imapext-sort-10 and
-   draft-ietf-imapext-thread-12 */
+/* Implemented against RFC 5256, Section 2.1 */
 
 #include "lib.h"
 #include "buffer.h"
@@ -111,8 +110,8 @@ static bool remove_subj_leader(buffer_t *buf, size_t *start_pos,
 	   subj-blob       = "[" *BLOBCHAR "]" *WSP
 	   subj-refwd      = ("re" / ("fw" ["d"])) *WSP [subj-blob] ":"
 
-	   BLOBCHAR        = %x01-5a / %x5c / %x5e-7f
-	                   ; any CHAR except '[' and ']' */
+	   BLOBCHAR        = %x01-5a / %x5c / %x5e-ff
+	                   ; any CHAR8 except '[' and ']' */
 	orig_data = buf->data;
 	orig_data += *start_pos;
 	data = orig_data;
