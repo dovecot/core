@@ -315,7 +315,7 @@ parse_data(struct mail_html2text *ht,
 		case HTML_STATE_TAG_DQUOTED:
 			if (c == '"')
 				ht->state = HTML_STATE_TAG;
-			else if (c == '\\')
+			else if (c == '\\' && ht->tag_declaration)
 				ht->state = HTML_STATE_TAG_DQUOTED_ESCAPE;
 			break;
 		case HTML_STATE_TAG_DQUOTED_ESCAPE:
@@ -324,7 +324,7 @@ parse_data(struct mail_html2text *ht,
 		case HTML_STATE_TAG_SQUOTED:
 			if (c == '\'')
 				ht->state = HTML_STATE_TAG;
-			else if (c == '\\')
+			else if (c == '\\' && ht->tag_declaration)
 				ht->state = HTML_STATE_TAG_SQUOTED_ESCAPE;
 			break;
 		case HTML_STATE_TAG_SQUOTED_ESCAPE:

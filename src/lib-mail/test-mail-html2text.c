@@ -77,6 +77,23 @@ static const struct {
 	{ "<p checked title=\"a>b\">visible</p>", "visible " },
 	{ "<p checked ' title=\"a>b\">visible</p>", "visible " },
 
+	/* Backslashes are literal in HTML attributes. */
+	{ "<p title=\"x\\\">visible</p>", "visible " },
+	{ "<p title='x\\'>visible</p>", "visible " },
+	{ "<p title=\"a>b\\\"><b>visible</b>", "visible " },
+	{ "<p title='a>b\\'><b>visible</b>", "visible " },
+	/* Preserve the existing declaration handling. */
+	{ "<!DOCTYPE html PUBLIC \"a\\\">b\" \"c\"><p>visible</p>",
+	  "visible " },
+	/* Preserve legacy single-quoted declaration escapes. */
+	{ "<!DOCTYPE html PUBLIC 'a\\'>b' 'c'><p>visible</p>",
+	  "visible " },
+	/* Keep declaration escapes local to the declaration itself. */
+	{ "<?example \"a\\\">b\"?><p title='x\\'>visible</p>",
+	  "visible " },
+	/* Backslashes inside quoted values must not expose attribute text. */
+	{ "<p title=\"a\\b>hidden\">visible</p>", "visible " },
+
 	{ "a<foo", "a" },
 	{ "a<blockquote", "a" },
 	{ "a<blockquote>foo</blockquote", "a " },
