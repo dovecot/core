@@ -378,7 +378,7 @@ void smtp_server_reply_replace_path(struct smtp_server_reply *reply,
 
 	if (path_len > 0) {
 		path_text = smtp_address_encode_path(path);
-		str_replace(reply->content->text, prefix_len, path_len,
+		str_replace_data(reply->content->text, prefix_len, path_len,
 			    path_text);
 		if (reply->content->last_line > 0) {
 			i_assert(reply->content->last_line > path_len);
@@ -584,7 +584,7 @@ smtp_server_reply_write_one_line(const struct smtp_server_reply *reply,
 
 	if (!skip_status) {
 		i_assert(str_len(str) > 3);
-		str_replace(str, 3, 1, " ");
+		str_replace_data(str, 3, 1, " ");
 	}
 }
 
