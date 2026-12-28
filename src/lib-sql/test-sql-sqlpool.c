@@ -202,6 +202,85 @@ static void test_sql_sqlpool_abort_queued_commit(void)
 	test_end();
 }
 
+static void
+test_sqlpool_timeout_callback(struct sql_result *result, unsigned int *count)
+{
+	test_assert(sql_result_next_row(result) == SQL_RESULT_NEXT_ERROR);
+	test_assert_strcmp(sql_result_get_error(result), SQL_ERRSTR_NOT_CONNECTED);
+	(*count)++;
+}
+
+static void test_sqlpool_stop_loop(struct ioloop *loop)
+{
+	io_loop_stop(loop);
+}
+
+static void test_sql_sqlpool_queue_timeout(void)
+{
+	test_begin("sqlpool queue timeout completes each request once");
+
+	struct ioloop *ioloop = io_loop_create();
+	struct test_sqlpool ts;
+	test_sqlpool_init(&ts, "test_sqlpool_queue_timeout");
+	driver_sqlpool_set_queue_timeout(ts.pool, 10);
+
+	unsigned int queries = 0, statements = 0;
+	struct test_sqlpool_abort_ctx commit = { FALSE, NULL };
+	sql_query(ts.pool, "SELECT 1", test_sqlpool_timeout_callback, &queries);
+	struct sql_statement *stmt = sql_statement_init(ts.pool, "SELECT 2");
+	sql_statement_query(&stmt, test_sqlpool_timeout_callback, &statements);
+	struct sql_transaction_context *t = sql_transaction_begin(ts.pool);
+	sql_transaction_commit(&t, test_sqlpool_abort_callback, &commit);
+	test_assert(queries == 0 && statements == 0 && !commit.got_callback);
+
+	/* The connection stays busy. Bound the test independently of the
+	   pool timeout so a regression doesn't make it wait a minute. */
+	test_expect_error_string_n_times("no free connections", 3);
+	struct timeout *to = timeout_add_short(100, test_sqlpool_stop_loop, ioloop);
+	io_loop_run(ioloop);
+	timeout_remove(&to);
+	test_expect_no_more_errors();
+
+	test_assert(queries == 1 && statements == 1);
+	test_assert(commit.got_callback);
+	test_assert_strcmp(commit.error, SQL_ERRSTR_NOT_CONNECTED);
+
+	/* A late connection must not run the timed-out requests. */
+	sql_db_set_state(ts.conndb, SQL_DB_STATE_IDLE);
+	test_assert(queries == 1 && statements == 1);
+
+	sql_unref(&ts.pool);
+	io_loop_destroy(&ioloop);
+	test_end();
+}
+
+static void test_sql_sqlpool_cancel_timeout(void)
+{
+	test_begin("sqlpool cancels the timeout when a connection becomes ready");
+
+	struct ioloop *ioloop = io_loop_create();
+	struct test_sqlpool ts;
+	test_sqlpool_init(&ts, "test_sqlpool_cancel_timeout");
+	driver_sqlpool_set_queue_timeout(ts.pool, 0);
+
+	struct test_sqlpool_commit_ctx ctx = { FALSE, FALSE };
+	struct sql_transaction_context *t = sql_transaction_begin(ts.pool);
+	sql_transaction_commit(&t, test_sqlpool_commit_first_callback, &ctx);
+	test_assert(!ctx.got_first);
+	sql_db_set_state(ts.conndb, SQL_DB_STATE_IDLE);
+	test_assert(ctx.got_first);
+
+	/* Even with a zero timeout, a request that has already left the
+	   queue must not get a second callback on the next iteration. */
+	struct timeout *to = timeout_add_short(1, test_sqlpool_stop_loop, ioloop);
+	io_loop_run(ioloop);
+	timeout_remove(&to);
+
+	sql_unref(&ts.pool);
+	io_loop_destroy(&ioloop);
+	test_end();
+}
+
 struct test_sqlpool_stmt_ctx {
 	bool got_a;
 	bool got_b;
@@ -379,6 +458,8 @@ int main(void)
 		test_sql_sqlpool_commit_queue_drain,
 		test_sql_sqlpool_commit_s_queue_drain,
 		test_sql_sqlpool_abort_queued_commit,
+		test_sql_sqlpool_queue_timeout,
+		test_sql_sqlpool_cancel_timeout,
 		test_sql_sqlpool_statement_queue_drain,
 		test_sql_sqlpool_update_stmt_no_connection,
 		test_sql_sqlpool_statement_scan_error,

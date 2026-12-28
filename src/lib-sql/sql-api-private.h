@@ -29,6 +29,7 @@ enum sql_db_state {
 #define SQL_CONNECT_TIMEOUT_SECS 5
 /* Abort queries after this many seconds */
 #define SQL_QUERY_TIMEOUT_SECS 60
+#define SQLPOOL_DEFAULT_QUEUE_TIMEOUT_MSECS (SQL_QUERY_TIMEOUT_SECS * 1000)
 /* Default max. number of connections to create per host */
 #define SQL_DEFAULT_CONNECTION_LIMIT 5
 /* </settings checks> */
@@ -293,6 +294,11 @@ struct sql_db *driver_sqlpool_init(const struct sql_db *driver,
 				   const char *filter_name,
 				   const ARRAY_TYPE(const_string) *hostnames,
 				   unsigned int connection_limit);
+
+/* Set before the pool is used. A zero timeout expires queued requests
+   on the next event loop iteration. */
+void driver_sqlpool_set_queue_timeout(struct sql_db *db,
+				     unsigned int timeout_msecs);
 
 void sql_db_set_state(struct sql_db *db, enum sql_db_state state);
 
