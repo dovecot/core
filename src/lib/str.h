@@ -114,4 +114,7 @@ static inline void str_clear_safe(string_t *str)
    already smaller to begin with, do nothing. */
 void str_truncate_utf8(string_t *str, size_t len);
 
+/* Replace all from->to chars in the string. */
+void str_replace(string_t *str, char from, char to);
+
 #endif
