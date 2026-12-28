@@ -42,6 +42,8 @@ static const struct {
 	{ "a&#xe4;", "a\xC3\xA4" },
 	{ "&#8364;", "\xE2\x82\xAC" },
 	{ "&#deee;", "" }, // invalid codepoint
+	{ "a&#0;b", "a b" }, // null char reference -> space
+	{ "a&#x0;b", "a b" }, // null char reference -> space
 };
 
 static const char *test_blockquote_input[] = {
