@@ -44,6 +44,7 @@ struct mysql_settings {
 
 	ARRAY_TYPE(const_string) sqlpool_hosts;
 	unsigned int connection_limit;
+	unsigned int pool_queue_timeout_msecs;
 
 	const char *host;
 	in_port_t port;
@@ -67,11 +68,15 @@ struct mysql_settings {
 #undef DEF_SECS
 #define DEF_SECS(type, name) \
 	SETTING_DEFINE_STRUCT_##type("mysql_"#name, name##_secs, struct mysql_settings)
+#undef DEF_MSECS
+#define DEF_MSECS(type, name) \
+	SETTING_DEFINE_STRUCT_##type("mysql_"#name, name##_msecs, struct mysql_settings)
 static const struct setting_define mysql_setting_defines[] = {
 	{ .type = SET_FILTER_ARRAY, .key = MYSQL_SQLPOOL_SET_NAME,
 	  .offset = offsetof(struct mysql_settings, sqlpool_hosts),
 	  .filter_array_field_name = "mysql_host", },
 	DEF(UINT, connection_limit),
+	DEF_MSECS(TIME_MSECS, pool_queue_timeout),
 
 	DEF(STR, host),
 	DEF(IN_PORT, port),
@@ -94,6 +99,7 @@ static const struct setting_define mysql_setting_defines[] = {
 static struct mysql_settings mysql_default_settings = {
 	.sqlpool_hosts = ARRAY_INIT,
 	.connection_limit = SQL_DEFAULT_CONNECTION_LIMIT,
+	.pool_queue_timeout_msecs = SQLPOOL_DEFAULT_QUEUE_TIMEOUT_MSECS,
 
 	.host = "",
 	.port = 0,
@@ -436,6 +442,8 @@ driver_mysql_init_v(struct event *event, struct sql_db **db_r,
 						    MYSQL_SQLPOOL_SET_NAME,
 						    &set->sqlpool_hosts,
 						    set->connection_limit);
+			driver_sqlpool_set_queue_timeout(db,
+				set->pool_queue_timeout_msecs);
 			cache = array_append_space(&mysql_db_cache);
 			cache->db = db;
 			cache->set = set;

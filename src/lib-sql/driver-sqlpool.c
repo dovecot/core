@@ -6,8 +6,7 @@
 #include "ioloop.h"
 #include "settings.h"
 #include "sql-api-private.h"
-
-#include <time.h>
+#include "time-util.h"
 
 /* sqlpool events are separate from category:sql, because
    they are usually not very interesting, and would only
@@ -35,6 +34,7 @@ struct sqlpool_db {
 	const struct sql_db *driver;
 	char *filter_name;
 	unsigned int connection_limit;
+	unsigned int queue_timeout_msecs;
 
 	ARRAY(struct sqlpool_host) hosts;
 	/* all connections from all hosts */
@@ -45,7 +45,6 @@ struct sqlpool_db {
 
 	/* queued requests */
 	struct sqlpool_request *requests_head, *requests_tail;
-	struct timeout *request_to;
 };
 
 struct sqlpool_statement;
@@ -54,7 +53,8 @@ struct sqlpool_request {
 	struct sqlpool_request *prev, *next;
 
 	struct sqlpool_db *db;
-	time_t created;
+	struct timeval created;
+	struct timeout *to;
 
 	unsigned int host_idx;
 	unsigned int retry_count;
@@ -124,6 +124,9 @@ struct sqlpool_statement {
 	   read after statement_init() has returned. */
 	unsigned int host_idx;
 
+	/* Preserve the first attempt's deadline across statement retries. */
+	struct timeval query_started;
+
 	/* binds recorded as they are forwarded to stmt, and the
 	   no_log_expanded_values flag, which stmt itself may never have
 	   received if it was still NULL when set - replayed onto a fresh
@@ -188,9 +191,9 @@ sqlpool_request_new(struct sqlpool_db *db, const char *query)
 
 	request = i_new(struct sqlpool_request, 1);
 	request->db = db;
-	request->created = time(NULL);
 	request->query = i_strdup(query);
 	request->event = event_create(db->api.event);
+	event_get_create_time(request->event, &request->created);
 	return request;
 }
 
@@ -200,6 +203,7 @@ sqlpool_request_new_stmt(struct sqlpool_db *db,
 {
 	struct sqlpool_request *request = sqlpool_request_new(db, NULL);
 
+	request->created = pool_stmt->query_started;
 	request->pool_stmt = pool_stmt;
 	return request;
 }
@@ -212,9 +216,19 @@ sqlpool_request_free(struct sqlpool_request **_request)
 	*_request = NULL;
 
 	i_assert(request->prev == NULL && request->next == NULL);
+	i_assert(request->to == NULL);
 	event_unref(&request->event);
 	i_free(request->query);
 	i_free(request);
+}
+
+static void sqlpool_request_unlink(struct sqlpool_request *request)
+{
+	struct sqlpool_db *db = request->db;
+
+	i_assert(request->prev != NULL || db->requests_head == request);
+	DLLIST2_REMOVE(&db->requests_head, &db->requests_tail, request);
+	timeout_remove(&request->to);
 }
 
 static void
@@ -227,10 +241,7 @@ sqlpool_request_abort(struct sqlpool_request **_request)
 	/* unlink before running any callback: a callback that starts
 	   another transaction or query re-enters the pool, and this
 	   request must not still look queued while that happens. */
-	i_assert(request->prev != NULL ||
-		 request->db->requests_head == request);
-	DLLIST2_REMOVE(&request->db->requests_head,
-		       &request->db->requests_tail, request);
+	sqlpool_request_unlink(request);
 
 	if (request->callback != NULL)
 		request->callback(&sql_not_connected_result, request->context);
@@ -321,8 +332,7 @@ sqlpool_request_send_next(struct sqlpool_db *db, struct sql_db *conndb)
 		return;
 
 	request = db->requests_head;
-	DLLIST2_REMOVE(&db->requests_head, &db->requests_tail, request);
-	timeout_reset(db->request_to);
+	sqlpool_request_unlink(request);
 
 	if (request->query != NULL) {
 		sql_query(conndb, request->query,
@@ -639,6 +649,7 @@ driver_sqlpool_init_common(const struct sql_db *driver,
 	db = i_new(struct sqlpool_db, 1);
 	db->driver = driver;
 	db->connection_limit = connection_limit;
+	db->queue_timeout_msecs = SQLPOOL_DEFAULT_QUEUE_TIMEOUT_MSECS;
 	db->api = driver_sqlpool_db;
 	db->api.flags = driver->flags;
 	db->api.event = event_create(event_parent);
@@ -681,6 +692,15 @@ struct sql_db *driver_sqlpool_init(const struct sql_db *driver,
 	return &db->api;
 }
 
+void driver_sqlpool_set_queue_timeout(struct sql_db *_db,
+				     unsigned int timeout_msecs)
+{
+	struct sqlpool_db *db = container_of(_db, struct sqlpool_db, api);
+
+	i_assert(db->requests_head == NULL);
+	db->queue_timeout_msecs = timeout_msecs;
+}
+
 static void driver_sqlpool_abort_requests(struct sqlpool_db *db)
 {
 	while (db->requests_head != NULL) {
@@ -688,7 +708,6 @@ static void driver_sqlpool_abort_requests(struct sqlpool_db *db)
 
 		sqlpool_request_abort(&request);
 	}
-	timeout_remove(&db->request_to);
 }
 
 static void driver_sqlpool_deinit(struct sql_db *_db)
@@ -762,74 +781,50 @@ driver_sqlpool_escape_string(struct sql_db *_db, const char *string,
 	return sql_escape_string(conns[0].db, string, output_r, error_r);
 }
 
-static void driver_sqlpool_timeout(struct sqlpool_db *db)
+static void driver_sqlpool_timeout(struct sqlpool_request *request)
 {
+	struct sqlpool_db *db = request->db;
+	const char *query = request->query;
+	long long elapsed_msecs =
+		timeval_diff_msecs(&ioloop_timeval, &request->created);
 	int duration;
 
-	while (db->requests_head != NULL) {
-		struct sqlpool_request *request = db->requests_head;
-
-		if (request->created + SQL_QUERY_TIMEOUT_SECS > ioloop_time)
-			break;
-
-
-		if (request->query != NULL) {
-			struct event_passthrough *e =
-				sql_query_finished_event(&db->api, request->event,
-							 request->query, FALSE,
-							 &duration)->
-				add_str("error", "Query timed out");
-			e_error(e->event(),
-				SQL_QUERY_FINISHED_FMT": Query timed out "
-	                        "(no free connections for %u secs)",
-				request->query, duration,
-				(unsigned int)(ioloop_time - request->created));
-		} else if (request->pool_stmt != NULL) {
-			struct event_passthrough *e =
-				sql_query_finished_event(&db->api, request->event,
-							 request->pool_stmt->api.query_template,
-							 FALSE, &duration)->
-				add_str("error", "Query timed out");
-			e_error(e->event(),
-				SQL_QUERY_FINISHED_FMT": Query timed out "
-	                        "(no free connections for %"PRIdTIME_T" secs)",
-				request->pool_stmt->api.query_template, duration,
-				ioloop_time - request->created);
-		} else {
-			e_error(event_create_passthrough(request->event)->
-					add_str("error", "Timed out")->
-					set_name(SQL_TRANSACTION_FINISHED)->event(),
-				"Transaction timed out "
-				"(no free connections for %u secs)",
-				(unsigned int)(ioloop_time - request->created));
-		}
-		sqlpool_request_abort(&request);
+	if (request->pool_stmt != NULL)
+		query = request->pool_stmt->api.query_template;
+	if (query != NULL) {
+		struct event_passthrough *e =
+			sql_query_finished_event(&db->api, request->event,
+						 query, FALSE, &duration)->
+			add_str("error", "Query timed out");
+		e_error(e->event(), SQL_QUERY_FINISHED_FMT": Query timed out "
+			"(no free connections for %lld msecs)", query, duration,
+			elapsed_msecs);
+	} else {
+		e_error(event_create_passthrough(request->event)->
+				add_str("error", "Timed out")->
+				set_name(SQL_TRANSACTION_FINISHED)->event(),
+			"Transaction timed out "
+			"(no free connections for %lld msecs)", elapsed_msecs);
 	}
-
-	if (db->requests_head == NULL)
-		timeout_remove(&db->request_to);
+	sqlpool_request_abort(&request);
 }
 
 static void
-driver_sqlpool_prepend_request(struct sqlpool_db *db,
-			       struct sqlpool_request *request)
+sqlpool_request_enqueue(struct sqlpool_request *request, bool retry)
 {
-	DLLIST2_PREPEND(&db->requests_head, &db->requests_tail, request);
-	if (db->request_to == NULL) {
-		db->request_to = timeout_add(SQL_QUERY_TIMEOUT_SECS * 1000,
-					     driver_sqlpool_timeout, db);
-	}
-}
+	struct sqlpool_db *db = request->db;
+	struct timeval deadline = request->created;
 
-static void
-driver_sqlpool_append_request(struct sqlpool_db *db,
-			      struct sqlpool_request *request)
-{
-	DLLIST2_APPEND(&db->requests_head, &db->requests_tail, request);
-	if (db->request_to == NULL) {
-		db->request_to = timeout_add(SQL_QUERY_TIMEOUT_SECS * 1000,
-					     driver_sqlpool_timeout, db);
-	}
+	if (retry)
+		DLLIST2_PREPEND(&db->requests_head, &db->requests_tail, request);
+	else
+		DLLIST2_APPEND(&db->requests_head, &db->requests_tail, request);
+
+	/* A connection serving another request must not postpone this
+	   deadline. A retry uses the original request's deadline. */
+	timeval_add_msecs(&deadline, db->queue_timeout_msecs);
+	request->to = timeout_add_absolute(&deadline, driver_sqlpool_timeout,
+					   request);
 }
 
 static void
@@ -838,7 +833,7 @@ driver_sqlpool_request_retry(struct sqlpool_db *db,
 {
 	const struct sqlpool_connection *conn;
 
-	driver_sqlpool_prepend_request(db, request);
+	sqlpool_request_enqueue(request, TRUE);
 	if (driver_sqlpool_get_connection(db, request->host_idx, &conn)) {
 		request->host_idx = conn->host_idx;
 		sqlpool_request_send_next(db, conn->db);
@@ -886,7 +881,7 @@ driver_sqlpool_query(struct sql_db *_db, const char *query,
 	request->context = context;
 
 	if (!driver_sqlpool_get_connection(db, UINT_MAX, &conn))
-		driver_sqlpool_append_request(db, request);
+		sqlpool_request_enqueue(request, FALSE);
 	else {
 		request->host_idx = conn->host_idx;
 		sql_query(conn->db, query, driver_sqlpool_query_callback,
@@ -978,7 +973,7 @@ driver_sqlpool_transaction_commit(struct sql_transaction_context *_ctx,
 	if (driver_sqlpool_get_connection(db, UINT_MAX, &conn))
 		sqlpool_request_handle_transaction(conn->db, ctx);
 	else
-		driver_sqlpool_append_request(db, ctx->commit_request);
+		sqlpool_request_enqueue(ctx->commit_request, FALSE);
 }
 
 static int
@@ -1348,7 +1343,7 @@ sqlpool_statement_send(struct sqlpool_db *db, struct sqlpool_statement *pool_stm
 			sqlpool_request_new_stmt(db, pool_stmt);
 		request->callback = callback;
 		request->context = context;
-		driver_sqlpool_append_request(db, request);
+		sqlpool_request_enqueue(request, FALSE);
 		return;
 	}
 	sqlpool_statement_query_on(db, conn, pool_stmt, callback, context, 0);
@@ -1400,6 +1395,7 @@ driver_sqlpool_statement_query(struct sql_statement *_stmt,
 		container_of(_stmt, struct sqlpool_statement, api);
 	struct sqlpool_db *db = container_of(_stmt->db, struct sqlpool_db, api);
 
+	i_gettimeofday(&pool_stmt->query_started);
 	if (pool_stmt->stmt == NULL) {
 		/* No connection was available when the statement was
 		   created. Queue it exactly like a retry after a connection

@@ -20,6 +20,7 @@ struct pgsql_settings {
 
 	ARRAY_TYPE(const_string) sqlpool_hosts;
 	unsigned int connection_limit;
+	unsigned int pool_queue_timeout_msecs;
 
 	const char *host;
 	ARRAY_TYPE(const_string) parameters;
@@ -28,11 +29,15 @@ struct pgsql_settings {
 #undef DEF
 #define DEF(type, name) \
 	SETTING_DEFINE_STRUCT_##type("pgsql_"#name, name, struct pgsql_settings)
+#undef DEF_MSECS
+#define DEF_MSECS(type, name) \
+	SETTING_DEFINE_STRUCT_##type("pgsql_"#name, name##_msecs, struct pgsql_settings)
 static const struct setting_define pgsql_setting_defines[] = {
 	{ .type = SET_FILTER_ARRAY, .key = PGSQL_SQLPOOL_SET_NAME,
 	  .offset = offsetof(struct pgsql_settings, sqlpool_hosts),
 	  .filter_array_field_name = "pgsql_host", },
 	DEF(UINT, connection_limit),
+	DEF_MSECS(TIME_MSECS, pool_queue_timeout),
 
 	DEF(STR, host),
 	DEF(STRLIST, parameters),
@@ -43,6 +48,7 @@ static const struct setting_define pgsql_setting_defines[] = {
 static const struct pgsql_settings pgsql_default_settings = {
 	.sqlpool_hosts = ARRAY_INIT,
 	.connection_limit = SQL_DEFAULT_CONNECTION_LIMIT,
+	.pool_queue_timeout_msecs = SQLPOOL_DEFAULT_QUEUE_TIMEOUT_MSECS,
 
 	.host = "",
 	.parameters = ARRAY_INIT,
@@ -415,6 +421,8 @@ driver_pgsql_init_v(struct event *event, struct sql_db **db_r,
 						    PGSQL_SQLPOOL_SET_NAME,
 						    &set->sqlpool_hosts,
 						    set->connection_limit);
+			driver_sqlpool_set_queue_timeout(db,
+				set->pool_queue_timeout_msecs);
 			cache = array_append_space(&pgsql_db_cache);
 			cache->db = db;
 			cache->set = set;
