@@ -84,8 +84,8 @@ static inline void str_delete(string_t *str, size_t pos, size_t len)
 	buffer_delete(str, pos, len);
 }
 
-static inline void str_replace(string_t *str, size_t pos, size_t len,
-			       const char *cstr)
+static inline void str_replace_data(string_t *str, size_t pos, size_t len,
+				    const char *cstr)
 {
 	buffer_replace(str, pos, len, cstr, strlen(cstr));
 }
