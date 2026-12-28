@@ -256,7 +256,6 @@ static int fn_calculate(const struct var_expand_statement *stmt,
 		value %= right;
 		break;
 	case VAR_EXPAND_STATEMENT_OPER_COUNT:
-	default:
 		i_unreached();
 	}
 
