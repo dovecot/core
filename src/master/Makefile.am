@@ -1,3 +1,5 @@
+include $(top_srcdir)/Makefile.test.include
+
 pkglibexecdir = $(libexecdir)/dovecot
 
 sbin_PROGRAMS = dovecot
@@ -51,3 +53,14 @@ noinst_HEADERS = \
 	service-process.h \
 	service-process-notify.h \
 	service.h
+
+test_programs = \
+	test-capabilities
+
+test_libs = \
+	../lib-test/libtest.la \
+	../lib/liblib.la
+
+test_capabilities_SOURCES = test-capabilities.c capabilities-posix.c
+test_capabilities_LDADD = $(test_libs) $(LIBCAP)
+test_capabilities_DEPENDENCIES = $(test_libs)
