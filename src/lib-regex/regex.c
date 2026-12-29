@@ -17,6 +17,7 @@
 #define DREGEX_MAX_MATCHES 10000000
 #define DREGEX_MAX_CAPTURE_GROUPS 100
 #define DREGEX_MAX_CPU_SECONDS 1
+#define DREGEX_MAX_COMPILE_ALLOC_BYTES (4 * 1024 * 1024)
 
 /* Exported code is the flags and the size of the PCRE2 data, both as 32 bit
    big endian numbers, followed by the serialized PCRE2 data. */
@@ -43,12 +44,40 @@ struct dregex_code {
 	unsigned int max_capture_groups;
 
 	enum dregex_flags flags;
+	/* Memory allocated by PCRE2 while the compile allocation
+	   limit is armed, and whether the limit was exceeded. */
+	size_t compile_alloc_bytes;
+	bool compile_alloc_limit_armed;
+	bool compile_alloc_limit_exceeded;
 };
 
 static void *dregex_code_int_malloc(size_t amt, void *_ctx)
 {
 	struct dregex_code *ctx = _ctx;
+
+	if (ctx->compile_alloc_limit_armed) {
+		if (amt > DREGEX_MAX_COMPILE_ALLOC_BYTES -
+		    ctx->compile_alloc_bytes) {
+			ctx->compile_alloc_limit_exceeded = TRUE;
+			return NULL;
+		}
+		ctx->compile_alloc_bytes += amt;
+	}
 	return p_malloc(ctx->pool, amt);
+}
+
+static void
+dregex_code_compile_alloc_limit_arm(struct dregex_code *code)
+{
+	code->compile_alloc_bytes = 0;
+	code->compile_alloc_limit_exceeded = FALSE;
+	code->compile_alloc_limit_armed = TRUE;
+}
+
+static void
+dregex_code_compile_alloc_limit_disarm(struct dregex_code *code)
+{
+	code->compile_alloc_limit_armed = FALSE;
 }
 
 static void dregex_code_int_free(void *ptr, void *_ctx)
@@ -244,6 +273,7 @@ int dregex_code_compile(struct dregex_code *code, const char *pattern,
 	else
 		options |= PCRE2_NEVER_UTF;
 
+	dregex_code_compile_alloc_limit_arm(code);
 	T_BEGIN {
 		ARRAY_TYPE(unichars) pattern_chars;
 		PCRE2_SIZE slen;
@@ -259,6 +289,16 @@ int dregex_code_compile(struct dregex_code *code, const char *pattern,
 						  &erroffset, code->cctx);
 		}
 	} T_END;
+
+	dregex_code_compile_alloc_limit_disarm(code);
+	if (code->compile_alloc_limit_exceeded) {
+		if (code->pat != NULL) {
+			pcre2_code_free(code->pat);
+			code->pat = NULL;
+		}
+		*error_r = "compiled regular expression is too large";
+		return -1;
+	}
 
 	i_assert(code->pat != NULL || errcode != 0);
 
@@ -321,9 +361,17 @@ int dregex_code_import(struct dregex_code *code, const buffer_t *buffer,
 		return -1;
 	}
 
+	dregex_code_compile_alloc_limit_arm(code);
 	int ret = pcre2_serialize_decode(&pat, 1,
 					 data + DREGEX_EXPORT_HEADER_SIZE,
 					 code->gctx);
+	dregex_code_compile_alloc_limit_disarm(code);
+	if (code->compile_alloc_limit_exceeded) {
+		if (ret >= 0)
+			pcre2_code_free(pat);
+		*error_r = "compiled regular expression is too large";
+		return -1;
+	}
 	if (ret < 0)
 		return handle_error(ret, error_r);
 	i_assert(ret > 0);
