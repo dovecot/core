@@ -94,7 +94,7 @@ static void test_server_connection_refused(void)
 {
 	i_close_fd(&fd_listen);
 	test_subprocess_notify_signal_send_parent(SIGUSR1);
-	i_sleep_intr_secs(500);
+	test_subprocess_sleep_intr_secs(500);
 }
 
 /* client */

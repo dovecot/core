@@ -2366,7 +2366,7 @@ static void test_dns_service_failure(void)
 static void test_dns_timeout_input(struct server_connection *conn ATTR_UNUSED)
 {
 	/* hang */
-	i_sleep_intr_secs(100);
+	test_subprocess_sleep_intr_secs(100);
 	server_connection_deinit(&conn);
 }
 

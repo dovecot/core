@@ -61,7 +61,7 @@ static int test_file_create_locked_basic_child(void *context ATTR_UNUSED)
 	if (test_has_failed())
 	       return 1;
 	create_file(tmp_path);
-	i_sleep_intr_secs(60);
+	test_subprocess_sleep_intr_secs(60);
 	if (lock != NULL)
 		file_unlock(&lock);
 	i_close_fd(&fd);

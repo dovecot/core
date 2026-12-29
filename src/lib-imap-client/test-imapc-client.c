@@ -8,7 +8,6 @@
 #include "ostream.h"
 #include "ioloop.h"
 #include "unlink-directory.h"
-#include "sleep.h"
 #include "test-common.h"
 #include "test-dir.h"
 #include "test-subprocess.h"
@@ -1006,7 +1005,7 @@ static void test_imapc_reconnect_resend_cmds_failed_server(void)
 	test_assert(test_imapc_server_expect("4 DISCONNECT"));
 	test_server_disconnect(&server);
 
-	i_sleep_intr_secs(60);
+	test_subprocess_sleep_intr_secs(60);
 }
 
 static void test_imapc_reconnect_resend_commands_failed(void)
