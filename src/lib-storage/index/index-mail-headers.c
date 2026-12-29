@@ -799,17 +799,6 @@ static int unfold_header(pool_t pool, const char **_str)
 	return 0;
 }
 
-static void str_replace_nuls(string_t *str)
-{
-	char *data = str_c_modifiable(str);
-	size_t i, len = str_len(str);
-
-	for (i = 0; i < len; i++) {
-		if (data[i] == '\0')
-			data[i] = ' ';
-	}
-}
-
 static int
 index_mail_headers_decode(struct index_mail *mail, const char *const **_list,
 			  unsigned int max_count)
@@ -840,7 +829,7 @@ index_mail_headers_decode(struct index_mail *mail, const char *const **_list,
 		if (strcmp(str_c(str), input) != 0) {
 			if (strlen(str_c(str)) != str_len(str)) {
 				/* replace NULs with spaces */
-				str_replace_nuls(str);
+				str_replace(str, '\0', ' ');
 			}
 			input = p_strdup(mail->mail.data_pool, str_c(str));
 		}
