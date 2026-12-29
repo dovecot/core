@@ -31,6 +31,16 @@ void test_subprocess_kill_all(unsigned int timeout_secs);
 
 bool test_subprocess_is_child(void);
 
+/* Sleep in a sub-process for the given number of seconds. Returns FALSE if
+   SIGINT, SIGQUIT or SIGTERM was received, also when that happened before this
+   call, otherwise TRUE. Other signals don't end the sleep. Use this instead of
+   i_sleep_intr_secs() for a sleep that is longer than the
+   test_subprocess_kill_all() timeout: a signal that arrives before
+   i_sleep_intr_secs() doesn't interrupt it, so the sub-process would have to be
+   killed forcibly. */
+bool ATTR_NOWARN_UNUSED_RESULT
+test_subprocess_sleep_intr_secs(unsigned int secs);
+
 /* Send a notification signal to the given PID. Sub-processes ignore SIGHUP, so
    it can't be sent to them (panics). SIGHUP only notifies the parent process,
    SIGUSR1 works in both directions. */

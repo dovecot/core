@@ -15,11 +15,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#define TEST_SUBPROCESS_SLEEP_SLICE_USECS (100*1000)
+
 struct test_subprocess {
 	pid_t pid;
 };
 
 volatile sig_atomic_t test_subprocess_child_mark = 0;
+static unsigned int test_subprocess_term_counter;
 static volatile bool test_subprocess_notification_signal_received[SIGUSR1 + 1];
 static ARRAY(struct test_subprocess *) test_subprocesses = ARRAY_INIT;
 static void
@@ -48,6 +51,10 @@ test_subprocess_child(int (*func)(void *context), void *context,
 		      bool continue_test)
 {
 	int ret;
+
+	/* Read before the sub-process gets its own signal handlers, so that
+	   test_subprocess_sleep_intr_secs() notices any signal they receive. */
+	test_subprocess_term_counter = signal_term_counter;
 
 	if (!continue_test)
 		test_forked_end();
@@ -308,6 +315,29 @@ static void test_subprocess_kill_all_forced(void)
 bool test_subprocess_is_child(void)
 {
 	return (test_subprocess_child_mark != 0);
+}
+
+bool test_subprocess_sleep_intr_secs(unsigned int secs)
+{
+	struct timeval tv_now, tv_end;
+	long long usecs_left;
+
+	i_assert(test_subprocess_is_child());
+
+	i_gettimeofday(&tv_end);
+	tv_end.tv_sec += secs;
+
+	/* Sleep in short slices, because a signal that arrives before
+	   nanosleep() is entered doesn't interrupt it. */
+	while (signal_term_counter == test_subprocess_term_counter) {
+		i_gettimeofday(&tv_now);
+		usecs_left = timeval_diff_usecs(&tv_end, &tv_now);
+		if (usecs_left <= 0)
+			return TRUE;
+		i_sleep_intr_usecs(I_MIN(usecs_left,
+					 TEST_SUBPROCESS_SLEEP_SLICE_USECS));
+	}
+	return FALSE;
 }
 
 void test_subprocess_cleanup(void)
