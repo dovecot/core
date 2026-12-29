@@ -1220,9 +1220,9 @@ static void test_maildir_uidlist_header_rejected(void)
 
 #define TEST_UIDLIST_GUID "0123456789abcdef0123456789abcdef"
 
-/* Expunging the only mail rewrites the uidlist. A valid header, whatever
-   fields it has, must be rewritten as expected and must open again without
-   errors, with the same GUID and UIDVALIDITY. */
+/* Raising the next UID rewrites the uidlist. A valid header, whatever fields
+   it has, must be rewritten as expected and must open again without errors,
+   with the same GUID and UIDVALIDITY. */
 static void
 test_maildir_uidlist_header_rewrite(const char *header, const char *expected)
 {
@@ -1231,6 +1231,7 @@ test_maildir_uidlist_header_rewrite(const char *header, const char *expected)
 		.driver = "maildir",
 		.hierarchy_sep = "/",
 	};
+	const struct mailbox_update update = { .min_next_uid = 10 };
 	struct test_mail_storage_settings set2 = set;
 	struct test_mail_storage_ctx *storage_ctx;
 	struct mail_namespace *ns;
@@ -1249,9 +1250,7 @@ test_maildir_uidlist_header_rewrite(const char *header, const char *expected)
 	box = mailbox_alloc(ns->list, "INBOX", 0);
 	test_assert(mailbox_open(box) == 0);
 	test_assert(mailbox_sync(box, 0) == 0);
-	test_mailbox_read_mails(box, TRUE);
-	test_assert(mailbox_sync(box, 0) == 0);
-	test_assert_ucmp(mail_index_view_get_messages_count(box->view), ==, 0);
+	test_assert(mailbox_update(box, &update) == 0);
 	mailbox_free(&box);
 	test_mail_storage_deinit_user(storage_ctx);
 
@@ -1286,11 +1285,11 @@ static void test_maildir_uidlist_header_extensions(void)
 	} tests[] = {
 		{ "maildir uidlist header keeps a valid unknown extension",
 		  "3 V1 N2 X5 G" TEST_UIDLIST_GUID,
-		  "3 V1 N3 G" TEST_UIDLIST_GUID " X5" },
+		  "3 V1 N10 G" TEST_UIDLIST_GUID " X5" },
 		/* The space key takes the bare "G" as its value. */
 		{ "maildir uidlist header ignores an invalid extension key",
 		  "3  G V1 N2 G" TEST_UIDLIST_GUID,
-		  "3 V1 N3 G" TEST_UIDLIST_GUID },
+		  "3 V1 N10 G" TEST_UIDLIST_GUID },
 	};
 
 	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) T_BEGIN {
