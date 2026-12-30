@@ -2,6 +2,7 @@
 
 #include "test-lib.h"
 #include "buffer.h"
+#include "byteorder.h"
 #include "randgen.h"
 #include "istream.h"
 #include "ostream.h"
@@ -10,6 +11,7 @@
 #include "iostream-ssl-test.h"
 #include "settings.h"
 
+#include <unistd.h>
 #include <sys/socket.h>
 
 #define MAX_SENT_BYTES 10000
@@ -1105,6 +1107,151 @@ static void test_iostream_ssl_channel_binding(void)
 	test_end();
 }
 
+#ifdef HAVE_SSL_client_hello_get0_ciphers
+
+static void append_be16(buffer_t *buf, size_t value)
+{
+	unsigned char data[2];
+
+	i_assert(value <= UINT16_MAX);
+	cpu16_to_be_unaligned((uint16_t)value, data);
+	buffer_append(buf, data, sizeof(data));
+}
+
+/* OpenSSL never sends GREASE values as a client, so build the ClientHello
+   by hand. */
+static const buffer_t *
+test_client_hello_create(const uint16_t *ciphers, unsigned int cipher_count)
+{
+	static const unsigned char extensions[] = {
+		/* supported_groups: GREASE, x25519, secp256r1 */
+		0x00, 0x0a, 0x00, 0x08, 0x00, 0x06,
+		0x0a, 0x0a, 0x00, 0x1d, 0x00, 0x17,
+		/* ec_point_formats: uncompressed */
+		0x00, 0x0b, 0x00, 0x02, 0x01, 0x00,
+	};
+	buffer_t *hello = t_buffer_create(128);
+	buffer_t *record = t_buffer_create(128);
+
+	append_be16(hello, TLS1_2_VERSION);
+	buffer_append_zero(hello, SSL3_RANDOM_SIZE);
+	/* empty session ID */
+	buffer_append_c(hello, 0);
+	append_be16(hello, cipher_count * sizeof(ciphers[0]));
+	for (unsigned int i = 0; i < cipher_count; i++)
+		append_be16(hello, ciphers[i]);
+	/* null compression only */
+	buffer_append_c(hello, 1);
+	buffer_append_c(hello, 0);
+	append_be16(hello, sizeof(extensions));
+	buffer_append(hello, extensions, sizeof(extensions));
+
+	buffer_append_c(record, SSL3_RT_HANDSHAKE);
+	append_be16(record, TLS1_2_VERSION);
+	append_be16(record, SSL3_HM_HEADER_LENGTH + hello->used);
+	buffer_append_c(record, SSL3_MT_CLIENT_HELLO);
+	/* the handshake message length has 24 bits */
+	buffer_append_c(record, 0);
+	append_be16(record, hello->used);
+	buffer_append_buf(record, hello, 0, SIZE_MAX);
+	return record;
+}
+
+static const char *
+test_client_hello_get_ja3(struct ssl_iostream_context *ctx,
+			  const struct ssl_iostream_settings *set,
+			  const uint16_t *ciphers, unsigned int cipher_count)
+{
+	const buffer_t *hello = test_client_hello_create(ciphers, cipher_count);
+	struct test_endpoint *server;
+	const char *error, *ja3;
+	int fd[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd) < 0)
+		i_fatal("socketpair() failed: %m");
+	fd_set_nonblock(fd[0], TRUE);
+	fd_set_nonblock(fd[1], TRUE);
+
+	server = create_test_endpoint(fd[0], set);
+	test_assert(io_stream_create_ssl_server(ctx, NULL,
+						&server->input, &server->output,
+						&server->iostream,
+						&error) == 0);
+	o_stream_set_no_error_handling(server->output, TRUE);
+
+	test_assert(write(fd[1], hello->data, hello->used) ==
+		    (ssize_t)hello->used);
+	/* The handshake can't finish, so ssl_iostream_get_ja3() would return
+	   NULL. The string itself is set already by the ClientHello. */
+	(void)ssl_iostream_handshake(server->iostream);
+	ja3 = t_strdup(server->iostream->ja3_str);
+
+	destroy_test_endpoint(&server);
+	i_close_fd(&fd[1]);
+	return ja3;
+}
+
+static void test_iostream_ssl_ja3_grease_ciphers(void)
+{
+#define TEST_JA3(ciphers) "771," ciphers ",10-11,29-23,0"
+#define TEST_JA3_NO_GREASE TEST_JA3("49199-49200-156")
+	static const struct {
+		uint16_t ciphers[5];
+		unsigned int cipher_count;
+		const char *ja3;
+	} tests[] = {
+		/* no GREASE */
+		{ { 0xc02f, 0xc030, 0x009c }, 3, TEST_JA3_NO_GREASE },
+		/* GREASE first, middle and last */
+		{ { 0x0a0a, 0xc02f, 0xc030, 0x009c }, 4, TEST_JA3_NO_GREASE },
+		{ { 0xc02f, 0x0a0a, 0xc030, 0x009c }, 4, TEST_JA3_NO_GREASE },
+		{ { 0xc02f, 0xc030, 0x009c, 0x0a0a }, 4, TEST_JA3_NO_GREASE },
+		/* two GREASE values */
+		{ { 0x0a0a, 0xfafa, 0xc02f, 0xc030, 0x009c }, 5,
+		  TEST_JA3_NO_GREASE },
+		{ { 0x0a0a, 0xc02f, 0xc030, 0x009c, 0xfafa }, 5,
+		  TEST_JA3_NO_GREASE },
+		/* only GREASE */
+		{ { 0x0a0a }, 1, TEST_JA3("") },
+		{ { 0x0a0a, 0xfafa }, 2, TEST_JA3("") },
+		/* similar to GREASE, but not GREASE */
+		{ { 0x0a1a, 0x0a0b, 0x1a0a, 0x0b0b, 0xc02f }, 5,
+		  TEST_JA3("2586-2571-6666-2827-49199") },
+	};
+	struct ssl_iostream_settings set;
+	struct ssl_iostream_context *ctx;
+	const char *error;
+
+	test_begin("ssl: ja3 leaves out GREASE ciphers");
+
+	struct ioloop *ioloop = io_loop_create();
+	ssl_iostream_test_settings_server(&set);
+	if (ssl_iostream_context_init_server(&set, &ctx, &error) < 0)
+		i_fatal("server: %s", error);
+
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		const char *ja3 = test_client_hello_get_ja3(ctx, &set,
+			tests[i].ciphers, tests[i].cipher_count);
+		test_assert_strcmp_idx(ja3, tests[i].ja3, i);
+	}
+
+	/* 0x0a0a, 0x1a1a, ..., 0xfafa */
+	for (unsigned int i = 0; i < 16; i++) {
+		const uint16_t ciphers[] = {
+			0x0a0a + i * 0x1010, 0xc02f, 0xc030, 0x009c
+		};
+		const char *ja3 = test_client_hello_get_ja3(ctx, &set,
+			ciphers, N_ELEMENTS(ciphers));
+		test_assert_strcmp_idx(ja3, TEST_JA3_NO_GREASE, ciphers[0]);
+	}
+
+	ssl_iostream_context_unref(&ctx);
+	io_loop_destroy(&ioloop);
+	test_end();
+}
+
+#endif
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -1116,6 +1263,9 @@ int main(void)
 		test_iostream_ssl_flush_before_handshake,
 		test_iostream_ssl_finish,
 		test_iostream_ssl_channel_binding,
+#ifdef HAVE_SSL_client_hello_get0_ciphers
+		test_iostream_ssl_ja3_grease_ciphers,
+#endif
 		NULL
 	};
 	ssl_iostream_openssl_init();
