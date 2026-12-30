@@ -163,11 +163,6 @@ o_stream_encrypt_keydata_create_v1(struct encrypt_ostream *stream)
 		return -1;
 	}
 
-	/* hash the key base */
-	hash->init(hctx);
-	hash->loop(hctx, seed, sizeof(seed));
-	hash->result(hctx, ekhash);
-
 	ephemeral_key = t_buffer_create(256);
 	encrypted_key = t_buffer_create(256);
 	secret = t_buffer_create(256);
@@ -811,13 +806,12 @@ o_stream_create_sym_encrypt(struct ostream *output,
 	int ec;
 
 	estream->prefix_written = TRUE;
+	estream->ctx_sym = ctx;
 
 	if (!dcrypt_ctx_sym_init(estream->ctx_sym, &error))
 		ec = -1;
 	else
 		ec = 0;
-
-	estream->ctx_sym = ctx;
 
 	struct ostream *os = o_stream_create(&estream->ostream, output,
 					     o_stream_get_fd(output));

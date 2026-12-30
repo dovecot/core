@@ -8,6 +8,7 @@
 #include "sha2.h"
 #include "memarea.h"
 #include "dcrypt.h"
+#include "dcrypt-private.h"
 #include "istream.h"
 #include "istream-decrypt.h"
 #include "istream-private.h"
@@ -35,6 +36,7 @@ struct decrypt_istream {
 	bool initialized;
 	bool finalized;
 	bool use_mac;
+	bool mac_verified;
 	bool snapshot_pending;
 
 	uoff_t ftr, pos;
@@ -53,6 +55,7 @@ static void i_stream_decrypt_reset(struct decrypt_istream *dstream)
 {
 	dstream->finalized = FALSE;
 	dstream->use_mac = FALSE;
+	dstream->mac_verified = FALSE;
 
 	dstream->ftr = 0;
 	dstream->pos = 0;
@@ -65,6 +68,7 @@ static void i_stream_decrypt_reset(struct decrypt_istream *dstream)
 		if (dstream->ctx_mac != NULL)
 			dcrypt_ctx_hmac_destroy(&dstream->ctx_mac);
 	}
+	buffer_clear_safe(dstream->buf);
 	i_free(dstream->iv);
 	dstream->format = DECRYPT_FORMAT_V1;
 }
@@ -106,8 +110,10 @@ i_stream_decrypt_read_header_v1(struct decrypt_istream *stream,
 		return 0;
 	}
 
-	data+=2;
-	mlen-=2;
+	data += 2;
+	/* Confine TLV parsing strictly to the declared keydata_len bytes so
+	   a malformed header cannot read into the ciphertext that follows. */
+	mlen = keydata_len;
 
 	while (i < 4 && mlen > 2) {
 		memcpy(&len, data, 2);
@@ -165,7 +171,7 @@ i_stream_decrypt_read_header_v1(struct decrypt_istream *stream,
 						    error);
 				return -1;
 			}
-			if (ret == 0) {
+			if (ret == 0 || stream->priv_key == NULL) {
 				io_stream_set_error(&stream->istream.iostream,
 						    "Private key not available");
 				return -1;
@@ -184,8 +190,8 @@ i_stream_decrypt_read_header_v1(struct decrypt_istream *stream,
 				    "Cannot get public key hash: %s", error);
 		return -1;
 	} else {
-		if (memcmp(digest_pos, check->data,
-			   I_MIN(digest_len,check->used)) != 0) {
+		if (digest_len != check->used ||
+		    memcmp(digest_pos, check->data, check->used) != 0) {
 			io_stream_set_error(&stream->istream.iostream,
 					    "Private key not available");
 			return -1;
@@ -304,26 +310,73 @@ i_stream_decrypt_der(const unsigned char **_data, const unsigned char *end,
 		     const char **str_r, const char **error_r)
 {
 	const unsigned char *data = *_data;
-	unsigned int len;
+	size_t avail = (size_t)(end - data);
+	size_t hdr_len, content_len, len;
 
-	if (end-data < 2)
+	*str_r = NULL;
+	if (avail < 2)
 		return 0;
-	/* get us DER encoded length */
-	if ((data[1] & 0x80) != 0) {
-		/* two byte length */
-		if (end-data < 3)
-			return 0;
-		len = ((data[1] & 0x7f) << 8) + data[2] + 3;
-	} else {
-		len = data[1] + 2;
+	if (data[0] != 0x06) {
+		*error_r = "Invalid DER OID tag";
+		return -1;
 	}
-	if ((size_t)(end-data) < len)
+	/* Decode ASN.1 DER length (ITU-T X.690 section 8.1.3). */
+	if ((data[1] & 0x80) != 0) {
+		unsigned int len_octets = data[1] & 0x7f;
+
+		if (len_octets == 0 || len_octets > 4) {
+			*error_r = "Invalid DER length";
+			return -1;
+		}
+		hdr_len = 2 + len_octets;
+		if (avail < hdr_len)
+			return 0;
+		/* DER mandates minimal length encoding: no leading zero octet
+		   and long form only for lengths >= 128. */
+		if (data[2] == 0) {
+			*error_r = "Non-minimal DER length";
+			return -1;
+		}
+		content_len = 0;
+		for (unsigned int i = 0; i < len_octets; i++)
+			content_len = (content_len << 8) | data[2 + i];
+		if (content_len < 0x80) {
+			*error_r = "Non-minimal DER length";
+			return -1;
+		}
+	} else {
+		hdr_len = 2;
+		content_len = data[1];
+	}
+	if (content_len > avail - hdr_len)
 		return 0;
+	len = hdr_len + content_len;
 	*str_r = dcrypt_oid2name(data, len, error_r);
 	if (*str_r == NULL)
 		return -1;
 	*_data += len;
 	return 1;
+}
+
+static bool
+i_stream_decrypt_skip_key_payload(const unsigned char **_data,
+				  const unsigned char *end)
+{
+	const unsigned char *data = *_data;
+	uint32_t val;
+
+	/* skip ephemeral key */
+	if (!get_msb32(&data, end, &val) || (size_t)(end - data) < val)
+		return FALSE;
+	data += val;
+
+	/* skip encrypted key */
+	if (!get_msb32(&data, end, &val) || (size_t)(end - data) < val)
+		return FALSE;
+	data += val;
+
+	*_data = data;
+	return TRUE;
 }
 
 static ssize_t
@@ -332,11 +385,10 @@ i_stream_decrypt_key(struct decrypt_istream *stream, const char *malg,
 		     const unsigned char *end, buffer_t *key, size_t key_len)
 {
 	const char *error;
-	enum dcrypt_key_type ktype;
-	int keys;
-	bool have_key = FALSE;
+	enum dcrypt_key_type ktype = DCRYPT_KEY_UNKNOWN;
+	unsigned int keys;
+	bool have_key = FALSE, have_digest = FALSE;
 	unsigned char digest[32];
-	uint32_t val;
 	buffer_t buf;
 
 	if (data == end)
@@ -355,6 +407,7 @@ i_stream_decrypt_key(struct decrypt_istream *stream, const char *malg,
 					    error);
 			return -1;
 		}
+		have_digest = TRUE;
 	} else if (stream->key_callback == NULL) {
 		io_stream_set_error(&stream->istream.iostream,
 				    "Decryption error: "
@@ -362,43 +415,76 @@ i_stream_decrypt_key(struct decrypt_istream *stream, const char *malg,
 		return -1;
 	}
 
-	/* for each key */
-	for(;keys>0;keys--) {
-		if ((size_t)(end-data) < 1 + (ssize_t)sizeof(digest))
-			return 0;
-		ktype = *data++;
+	const unsigned char *ephemeral_key = NULL;
+	uint32_t ep_key_len = 0;
+	const unsigned char *encrypted_key = NULL;
+	uint32_t eklen = 0;
+	const unsigned char *ekhash;
+	uint32_t ekhash_len;
 
-		if (stream->priv_key != NULL) {
-			/* see if key matches to the one we have */
-			if (memcmp(digest, data, sizeof(digest)) == 0) {
-				have_key = TRUE;
-				break;
-			}
-		} else if (stream->key_callback != NULL) {
-			const char *hexdigest = /* digest length */
-				binary_to_hex(data, sizeof(digest));
-			if (stream->priv_key != NULL)
-				dcrypt_key_unref_private(&stream->priv_key);
-			/* hope you going to give us right key.. */
-			int ret = stream->key_callback(hexdigest,
-				&stream->priv_key, &error, stream->key_context);
-			if (ret < 0) {
-				io_stream_set_error(&stream->istream.iostream,
-						    "Private key not available: "
-						    "%s", error);
-				return -1;
-			}
-			if (ret > 0) {
-				have_key = TRUE;
-				break;
+	/* for each key */
+	for (; keys > 0; keys--) {
+		bool matched = FALSE;
+
+		if ((size_t)(end - data) < 1 + sizeof(digest))
+			return 0;
+		enum dcrypt_key_type cur_ktype = *data++;
+
+		if (!have_key) {
+			if (have_digest) {
+				/* see if key matches to the one we have */
+				if (memcmp(digest, data, sizeof(digest)) == 0)
+					matched = TRUE;
+			} else if (stream->key_callback != NULL) {
+				const char *hexdigest = /* digest length */
+					binary_to_hex(data, sizeof(digest));
+				/* hope you going to give us right key.. */
+				int ret = stream->key_callback(
+					hexdigest, &stream->priv_key, &error,
+					stream->key_context);
+				if (ret < 0) {
+					io_stream_set_error(
+						&stream->istream.iostream,
+						"Private key not available: %s",
+						error);
+					return -1;
+				}
+				if (ret > 0) {
+					if (stream->priv_key == NULL) {
+						io_stream_set_error(
+							&stream->istream.iostream,
+							"Private key not available");
+						return -1;
+					}
+					matched = TRUE;
+				}
 			}
 		}
 		data += sizeof(digest);
 
-		/* wasn't correct key, skip over some data */
-		if (!get_msb32(&data, end, &val) ||
-		    !get_msb32(&data, end, &val))
-			return 0;
+		if (matched) {
+			have_key = TRUE;
+			ktype = cur_ktype;
+
+			/* read ephemeral key (can be missing for RSA) */
+			if (!get_msb32(&data, end, &ep_key_len) ||
+			    (size_t)(end - data) < ep_key_len)
+				return 0;
+			ephemeral_key = data;
+			data += ep_key_len;
+
+			/* read encrypted key */
+			if (!get_msb32(&data, end, &eklen) ||
+			    (size_t)(end - data) < eklen)
+				return 0;
+			encrypted_key = data;
+			data += eklen;
+		} else {
+			/* wasn't correct key (or already matched an earlier
+			   one); skip over its ephemeral and encrypted key */
+			if (!i_stream_decrypt_skip_key_payload(&data, end))
+				return 0;
+		}
 	}
 
 	/* didn't find matching key */
@@ -409,31 +495,9 @@ i_stream_decrypt_key(struct decrypt_istream *stream, const char *malg,
 		return -1;
 	}
 
-	data += sizeof(digest);
-
-	const unsigned char *ephemeral_key;
-	uint32_t ep_key_len;
-	const unsigned char *encrypted_key;
-	uint32_t eklen;
-	const unsigned char *ekhash;
-	uint32_t ekhash_len;
-
-	/* read ephemeral key (can be missing for RSA) */
-	if (!get_msb32(&data, end, &ep_key_len) ||
-	    (size_t)(end-data) < ep_key_len)
-		return 0;
-	ephemeral_key = data;
-	data += ep_key_len;
-
-	/* read encrypted key */
-	if (!get_msb32(&data, end, &eklen) || (size_t)(end-data) < eklen)
-		return 0;
-	encrypted_key = data;
-	data += eklen;
-
 	/* read key data hash */
 	if (!get_msb32(&data, end, &ekhash_len) ||
-	    (size_t)(end-data) < ekhash_len)
+	    (size_t)(end - data) < ekhash_len)
 		return 0;
 	ekhash = data;
 	data += ekhash_len;
@@ -588,32 +652,53 @@ i_stream_decrypt_header_contents(struct decrypt_istream *stream,
 	const unsigned char *end = data + size;
 	bool failed = FALSE;
 
+	if (HAS_ALL_BITS(stream->flags, IO_STREAM_ENC_INTEGRITY_HMAC |
+					IO_STREAM_ENC_INTEGRITY_AEAD) ||
+	    (HAS_ANY_BITS(stream->flags, IO_STREAM_ENC_INTEGRITY_NONE) &&
+	     HAS_ANY_BITS(stream->flags, IO_STREAM_ENC_INTEGRITY_HMAC |
+					 IO_STREAM_ENC_INTEGRITY_AEAD))) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Decryption error: "
+				    "conflicting integrity flags 0x%x",
+				    stream->flags);
+		return -1;
+	}
+
 	/* read cipher OID */
-	const char *calg;
-	const char *error;
+	const char *calg = NULL;
+	const char *error = "Unknown error";
 	int ret;
 
 	if ((ret = i_stream_decrypt_der(&data, end, &calg, &error)) == 0)
 		return 0;
-	else if (ret < 0 || calg == NULL ||
-		 !dcrypt_ctx_sym_create(calg, DCRYPT_MODE_DECRYPT,
-					&stream->ctx_sym, &error)) {
+	else if (ret < 0 || calg == NULL) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Decryption error: invalid cipher OID: %s",
+				    error);
+		return -1;
+	} else if (!dcrypt_ctx_sym_create(calg, DCRYPT_MODE_DECRYPT,
+					  &stream->ctx_sym, &error)) {
 		io_stream_set_error(&stream->istream.iostream,
 				    "Decryption error: "
-				    "unsupported/invalid cipher '%s': %s", calg, error);
+				    "unsupported/invalid cipher '%s': %s",
+				    calg, error);
 		return -1;
 	}
 
 	/* read MAC oid (MAC is used for PBKDF2 and key data digest, too) */
-	const char *malg;
+	const char *malg = NULL;
 	if ((ret = i_stream_decrypt_der(&data, end, &malg, &error)) == 0)
 		return 0;
-	else if (ret < 0 || malg == NULL ||
-		 !dcrypt_ctx_hmac_create(malg, &stream->ctx_mac, &error)) {
-		 io_stream_set_error(&stream->istream.iostream,
-				     "Decryption error: "
-				     "unsupported/invalid MAC algorithm '%s': %s",
-				     malg, error);
+	else if (ret < 0 || malg == NULL) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Decryption error: invalid MAC OID: %s",
+				    error);
+		return -1;
+	} else if (!dcrypt_ctx_hmac_create(malg, &stream->ctx_mac, &error)) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Decryption error: "
+				    "unsupported/invalid MAC algorithm '%s': %s",
+				    malg, error);
 		return -1;
 	}
 
@@ -621,9 +706,17 @@ i_stream_decrypt_header_contents(struct decrypt_istream *stream,
 	uint32_t rounds;
 	if (!get_msb32(&data, end, &rounds))
 		return 0;
+	if (rounds == 0 || rounds > DCRYPT_MAX_PBKDF2_ROUNDS) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Decryption error: "
+				    "invalid PBKDF2 rounds %"PRIu32, rounds);
+		return -1;
+	}
 	/* read key data length */
 	uint32_t kdlen;
 	if (!get_msb32(&data, end, &kdlen))
+		return 0;
+	if ((size_t)(end - data) < kdlen)
 		return 0;
 
 	size_t tagsize;
@@ -639,8 +732,15 @@ i_stream_decrypt_header_contents(struct decrypt_istream *stream,
 	}
 
 	/* how much key data we should be getting */
-	size_t kl = dcrypt_ctx_sym_get_key_length(stream->ctx_sym) +
-		dcrypt_ctx_sym_get_iv_length(stream->ctx_sym) + tagsize;
+	size_t sym_key_len = dcrypt_ctx_sym_get_key_length(stream->ctx_sym);
+	size_t sym_iv_len = dcrypt_ctx_sym_get_iv_length(stream->ctx_sym);
+	if (sym_key_len == 0) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Decryption error: "
+				    "invalid cipher key length");
+		return -1;
+	}
+	size_t kl = sym_key_len + sym_iv_len + tagsize;
 	buffer_t *keydata = t_buffer_create(kl);
 
 	const char *ek_calg = "AES-256-CBC";
@@ -649,13 +749,14 @@ i_stream_decrypt_header_contents(struct decrypt_istream *stream,
 
 	/* try to decrypt the keydata with a private key */
 	if ((ret = i_stream_decrypt_key(stream, malg, ek_calg, rounds, data,
-					end, keydata, kl)) <= 0)
+					data + kdlen, keydata, kl)) <= 0)
 		return ret;
 
 	/* oh, it worked! */
 	const unsigned char *ptr = keydata->data;
 	if (keydata->used != kl) {
 		/* but returned wrong amount of data */
+		buffer_clear_safe(keydata);
 		io_stream_set_error(&stream->istream.iostream,
 				    "Key decryption error: "
 				    "Key data length mismatch");
@@ -663,14 +764,14 @@ i_stream_decrypt_header_contents(struct decrypt_istream *stream,
 	}
 
 	/* prime contexts */
-	dcrypt_ctx_sym_set_key(stream->ctx_sym, ptr,
-			       dcrypt_ctx_sym_get_key_length(stream->ctx_sym));
-	ptr += dcrypt_ctx_sym_get_key_length(stream->ctx_sym);
-	dcrypt_ctx_sym_set_iv(stream->ctx_sym, ptr,
-			      dcrypt_ctx_sym_get_iv_length(stream->ctx_sym));
-	stream->iv = i_malloc(dcrypt_ctx_sym_get_iv_length(stream->ctx_sym));
-	memcpy(stream->iv, ptr, dcrypt_ctx_sym_get_iv_length(stream->ctx_sym));
-	ptr += dcrypt_ctx_sym_get_iv_length(stream->ctx_sym);
+	dcrypt_ctx_sym_set_key(stream->ctx_sym, ptr, sym_key_len);
+	ptr += sym_key_len;
+	dcrypt_ctx_sym_set_iv(stream->ctx_sym, ptr, sym_iv_len);
+	if (sym_iv_len > 0) {
+		stream->iv = i_malloc(sym_iv_len);
+		memcpy(stream->iv, ptr, sym_iv_len);
+	}
+	ptr += sym_iv_len;
 
 	/* based on the chosen MAC, initialize HMAC or AEAD */
 	if ((stream->flags & IO_STREAM_ENC_INTEGRITY_HMAC) ==
@@ -684,6 +785,12 @@ i_stream_decrypt_header_contents(struct decrypt_istream *stream,
 			failed = TRUE;
 		}
 		stream->ftr = dcrypt_ctx_hmac_get_digest_length(stream->ctx_mac);
+		if (!failed && stream->ftr == 0) {
+			io_stream_set_error(&stream->istream.iostream,
+					    "MAC error: invalid digest length");
+			stream->istream.istream.stream_errno = EIO;
+			failed = TRUE;
+		}
 		stream->use_mac = TRUE;
 	} else if ((stream->flags & IO_STREAM_ENC_INTEGRITY_AEAD) ==
 		IO_STREAM_ENC_INTEGRITY_AEAD) {
@@ -703,6 +810,7 @@ i_stream_decrypt_read_header(struct decrypt_istream *stream,
 			     const unsigned char *data, size_t mlen)
 {
 	const char *error;
+	const unsigned char *orig_data = data;
 	const unsigned char *end = data + mlen;
 
 	/* check magic */
@@ -740,16 +848,24 @@ i_stream_decrypt_read_header(struct decrypt_istream *stream,
 		return 0;
 	stream->flags = flags;
 
-	/* get the total length of header */
+	/* get the total length of header (includes magic, version, flags and
+	   this length field itself) */
 	uint32_t hdr_len;
 	if (!get_msb32(&data, end, &hdr_len))
 		return 0;
-	/* do not forget stream format */
-	if ((size_t)(end-data)+1 < hdr_len)
+	const size_t prefix_len = (size_t)(data - orig_data);
+	if (hdr_len < prefix_len) {
+		io_stream_set_error(&stream->istream.iostream,
+				    "Invalid header length");
+		stream->istream.istream.stream_errno = EIO;
+		return -1;
+	}
+	if (mlen < hdr_len)
 		return 0;
 
 	int ret;
-	if ((ret = i_stream_decrypt_header_contents(stream, data, hdr_len)) < 0)
+	if ((ret = i_stream_decrypt_header_contents(stream, data,
+						    hdr_len - prefix_len)) < 0)
 		return -1;
 	else if (ret == 0) {
 		io_stream_set_error(&stream->istream.iostream,
@@ -757,7 +873,6 @@ i_stream_decrypt_read_header(struct decrypt_istream *stream,
 		stream->istream.istream.stream_errno = EPIPE;
 		return -1;
 	}
-	stream->initialized = TRUE;
 
 	/* if it all went well, try to initialize decryption context */
 	if (!dcrypt_ctx_sym_init(stream->ctx_sym, &error)) {
@@ -765,6 +880,7 @@ i_stream_decrypt_read_header(struct decrypt_istream *stream,
 				    "Decryption init error: %s", error);
 		return -1;
 	}
+	stream->initialized = TRUE;
 	return hdr_len;
 }
 
@@ -794,7 +910,6 @@ i_stream_decrypt_read(struct istream_private *stream)
 	size_t size, decrypt_size;
 	const char *error = NULL;
 	int ret;
-	bool check_mac = FALSE;
 
 	/* not if it's broken */
 	if (stream->istream.stream_errno != 0)
@@ -802,6 +917,7 @@ i_stream_decrypt_read(struct istream_private *stream)
 
 	i_stream_decrypt_realloc_buf_if_needed(dstream);
 	for (;;) {
+		bool check_mac = FALSE;
 		/* remove skipped data from buffer */
 		if (stream->skip > 0) {
 			i_assert(stream->skip <= dstream->buf->used);
@@ -876,6 +992,14 @@ i_stream_decrypt_read(struct istream_private *stream)
 				return -1;
 			}
 
+			if (dstream->use_mac && !dstream->mac_verified) {
+				io_stream_set_error(&stream->iostream,
+					"Decryption error: "
+					"footer is longer than data");
+				stream->istream.stream_errno = EIO;
+				return -1;
+			}
+
 			/* final block */
 			if (dcrypt_ctx_sym_final(dstream->ctx_sym,
 				dstream->buf, &error)) {
@@ -924,9 +1048,12 @@ i_stream_decrypt_read(struct istream_private *stream)
 				/* clean up buffer */
 				buffer_clear_safe(dstream->buf);
 				i_stream_skip(stream->parent, hret);
+				ret = 0;
 			}
 
 			data = i_stream_get_data(stream->parent, &size);
+			if (size == 0)
+				continue;
 		}
 		decrypt_size = size;
 
@@ -940,8 +1067,15 @@ i_stream_decrypt_read(struct istream_private *stream)
 					return -1;
 				}
 				check_mac = TRUE;
-			} else if (size < dstream->ftr || decrypt_size < dstream->ftr) {
-				return 0;
+			} else if (size <= dstream->ftr) {
+				if (ret == -2) {
+					io_stream_set_error(&stream->iostream,
+						"Decryption error: "
+						"input buffer too small for footer");
+					stream->istream.stream_errno = EIO;
+					return -1;
+				}
+				continue;
 			} else {
 				/* ignore footer's length of data until we
 				   reach EOF */
@@ -949,7 +1083,8 @@ i_stream_decrypt_read(struct istream_private *stream)
 			}
 			i_assert(decrypt_size >= dstream->ftr);
 			decrypt_size -= dstream->ftr;
-			if ((dstream->flags & IO_STREAM_ENC_INTEGRITY_HMAC) ==
+			if (decrypt_size > 0 &&
+			    (dstream->flags & IO_STREAM_ENC_INTEGRITY_HMAC) ==
 				IO_STREAM_ENC_INTEGRITY_HMAC) {
 				if (!dcrypt_ctx_hmac_update(dstream->ctx_mac,
 				    data, decrypt_size, &error)) {
@@ -986,9 +1121,11 @@ i_stream_decrypt_read(struct istream_private *stream)
 						       data + decrypt_size,
 						       dstream->ftr);
 			}
+			dstream->mac_verified = TRUE;
 		}
 
-		if (!dcrypt_ctx_sym_update(dstream->ctx_sym,
+		if (decrypt_size > 0 &&
+		    !dcrypt_ctx_sym_update(dstream->ctx_sym,
 		    data, decrypt_size, dstream->buf, &error)) {
 			io_stream_set_error(&stream->iostream,
 				"Decryption error: %s", error);
