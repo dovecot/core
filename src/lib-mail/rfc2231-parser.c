@@ -234,6 +234,12 @@ int rfc2231_parse(struct rfc822_parser_context *ctx,
 			p2 = p;
 			bool is_indexed = str_parse_uint(
 				p + 1, &rfc2231_param.idx, &p) != -1;
+			if (!is_indexed) {
+				/* str_parse_uint() moves p past the digits
+				   also when it rejects the index for not
+				   fitting in unsigned int */
+				p = p2;
+			}
 
 			if (*p == '*') {
 				rfc2231_param.extended = TRUE;
