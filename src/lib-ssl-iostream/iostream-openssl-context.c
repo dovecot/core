@@ -471,10 +471,15 @@ static int ssl_clienthello_callback(SSL *ssl, int *al,
 	str_printfa(ja3, "%d,", ver);
 	nciphers = SSL_client_hello_get0_ciphers(ssl, &ciphers);
 
+	bool first_cipher = TRUE;
 	for (size_t i = 0; i + 1 < nciphers; i += 2) {
-		if (i > 0)
-			str_append_c(ja3, '-');
 		uint16_t cipher = be16_to_cpu_unaligned(&ciphers[i]);
+		if (ssl_ja3_is_greased(cipher))
+			continue;
+		if (first_cipher)
+			first_cipher = FALSE;
+		else
+			str_append_c(ja3, '-');
 		str_printfa(ja3, "%u", cipher);
 	}
 	str_append_c(ja3, ',');
