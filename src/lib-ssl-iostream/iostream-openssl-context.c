@@ -370,7 +370,7 @@ static const int ssl_ja3_grease[] = {
 };
 
 static bool
-ssl_ja3_is_ext_greased(int id)
+ssl_ja3_is_greased(int id)
 {
 	for (size_t i = 0; i < N_ELEMENTS(ssl_ja3_grease); ++i)
 		if (id == ssl_ja3_grease[i])
@@ -484,7 +484,7 @@ static int ssl_clienthello_callback(SSL *ssl, int *al,
 	if (SSL_client_hello_get1_extensions_present(ssl, &exts, &nexts) == 1) {
 		bool first = TRUE;
 		for (size_t i = 0; i < nexts; i++) {
-			if (ssl_ja3_is_ext_greased(exts[i]))
+			if (ssl_ja3_is_greased(exts[i]))
 				continue;
 			if (first)
 				first = FALSE;
@@ -508,7 +508,7 @@ static int ssl_clienthello_callback(SSL *ssl, int *al,
 		if (veclen+2U == extlen) {
 			for (size_t i = 2; i + 2 <= extlen; i+=2) {
 				uint16_t group = be16_to_cpu_unaligned(&ext[i]);
-				if (ssl_ja3_is_ext_greased(group))
+				if (ssl_ja3_is_greased(group))
 					continue;
 				if (first)
 					first = FALSE;
