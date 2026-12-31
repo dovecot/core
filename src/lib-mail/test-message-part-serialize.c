@@ -6,6 +6,7 @@
 #include "message-parser.h"
 #include "message-part.h"
 #include "message-part-serialize.h"
+#include "message-binary-part.h"
 #include "test-common.h"
 
 static const struct message_parser_settings set_empty = { .flags = 0 };
@@ -253,6 +254,89 @@ static void test_message_deserialize_errors(void)
 	}
 	TEST_CASE(dest->data, dest->used, "physical_pos less than expected");
 	buffer_set_used_size(dest, 0);
+
+	/* 64-bit uoff_t overflow in leaf body_size.physical_size */
+	{
+		unsigned int flags = 0;
+		uoff_t hdr = 10;
+		uoff_t body = UOFF_T_MAX - 5;
+
+		buffer_append(dest, &flags, sizeof(flags));
+		buffer_append(dest, &hdr, sizeof(hdr));
+		buffer_append(dest, &hdr, sizeof(hdr));
+		buffer_append(dest, &body, sizeof(body));
+		buffer_append(dest, &body, sizeof(body));
+		TEST_CASE(dest->data, dest->used, "body_size.physical_size overflow");
+		buffer_set_used_size(dest, 0);
+	}
+
+	/* 64-bit uoff_t overflow in virtual_size sum */
+	{
+		unsigned int flags = 0;
+		uoff_t phys = 10;
+		uoff_t virt = UOFF_T_MAX - 5;
+
+		buffer_append(dest, &flags, sizeof(flags));
+		buffer_append(dest, &phys, sizeof(phys));
+		buffer_append(dest, &virt, sizeof(virt));
+		buffer_append(dest, &phys, sizeof(phys));
+		buffer_append(dest, &virt, sizeof(virt));
+		TEST_CASE(dest->data, dest->used, "virtual_size overflow");
+		buffer_set_used_size(dest, 0);
+	}
+
+	/* 64-bit uoff_t overflow in child header_size.physical_size */
+	{
+		unsigned int pflags = MESSAGE_PART_FLAG_MULTIPART;
+		unsigned int cflags = 0;
+		unsigned int children = 1;
+		uoff_t zero = 0, ten = 10, hundred = 100;
+		uoff_t huge = UOFF_T_MAX - 5;
+
+		buffer_append(dest, &pflags, sizeof(pflags));
+		buffer_append(dest, &ten, sizeof(ten));
+		buffer_append(dest, &ten, sizeof(ten));
+		buffer_append(dest, &hundred, sizeof(hundred));
+		buffer_append(dest, &hundred, sizeof(hundred));
+		buffer_append(dest, &children, sizeof(children));
+		/* child: physical_pos=10, hdr=UOFF_T_MAX-5 -> overflows */
+		buffer_append(dest, &cflags, sizeof(cflags));
+		buffer_append(dest, &ten, sizeof(ten));
+		buffer_append(dest, &huge, sizeof(huge));
+		buffer_append(dest, &huge, sizeof(huge));
+		buffer_append(dest, &zero, sizeof(zero));
+		buffer_append(dest, &zero, sizeof(zero));
+		TEST_CASE(dest->data, dest->used, "header_size.physical_size overflow");
+		buffer_set_used_size(dest, 0);
+	}
+
+	/* message_binary_part_deserialize overflow on binary_hdr_size + binary_body_size */
+	{
+		struct message_binary_part bin_ok = {
+			.physical_pos = 10,
+			.binary_hdr_size = 5,
+			.binary_body_size = 10,
+			.binary_body_lines_count = 1,
+		};
+		struct message_binary_part bin_ovf = {
+			.physical_pos = 10,
+			.binary_hdr_size = UOFF_T_MAX - 5,
+			.binary_body_size = 10,
+			.binary_body_lines_count = 1,
+		};
+		struct message_binary_part *out = NULL;
+
+		message_binary_part_serialize(&bin_ok, dest);
+		test_assert(message_binary_part_deserialize(
+			pool, dest->data, dest->used, &out) == 0);
+		test_assert(out != NULL && out->binary_body_size == 10);
+		buffer_set_used_size(dest, 0);
+
+		message_binary_part_serialize(&bin_ovf, dest);
+		test_assert(message_binary_part_deserialize(
+			pool, dest->data, dest->used, &out) < 0);
+		buffer_set_used_size(dest, 0);
+	}
 
 	test_end();
 }

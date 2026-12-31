@@ -9,6 +9,27 @@ static int preparsed_parse_epilogue_init(struct message_parser_ctx *ctx,
 static int preparsed_parse_next_header_init(struct message_parser_ctx *ctx,
 					    struct message_block *block_r);
 
+static inline bool
+preparsed_part_header_end(const struct message_part *part, uoff_t *end_r)
+{
+	if (part->header_size.physical_size > UOFF_T_MAX - part->physical_pos)
+		return FALSE;
+	*end_r = part->physical_pos + part->header_size.physical_size;
+	return TRUE;
+}
+
+static inline bool
+preparsed_part_end(const struct message_part *part, uoff_t *end_r)
+{
+	uoff_t header_end;
+
+	if (!preparsed_part_header_end(part, &header_end) ||
+	    part->body_size.physical_size > UOFF_T_MAX - header_end)
+		return FALSE;
+	*end_r = header_end + part->body_size.physical_size;
+	return TRUE;
+}
+
 static int preparsed_parse_eof(struct message_parser_ctx *ctx ATTR_UNUSED,
 			       struct message_block *block_r ATTR_UNUSED)
 {
@@ -29,12 +50,14 @@ static void preparsed_skip_to_next(struct message_parser_ctx *ctx)
 		    (ctx->part->parent->flags & MESSAGE_PART_FLAG_MULTIPART) != 0 &&
 		    (ctx->flags & MESSAGE_PARSER_FLAG_INCLUDE_MULTIPART_BLOCKS) != 0) {
 			/* check for presence of epilogue */
-			uoff_t part_end = ctx->part->physical_pos +
-				ctx->part->header_size.physical_size +
-				ctx->part->body_size.physical_size;
-			uoff_t parent_end = ctx->part->parent->physical_pos +
-				ctx->part->parent->header_size.physical_size +
-				ctx->part->parent->body_size.physical_size;
+			uoff_t part_end, parent_end;
+
+			if (!preparsed_part_end(ctx->part, &part_end) ||
+			    !preparsed_part_end(ctx->part->parent, &parent_end)) {
+				ctx->broken_reason = "Part size overflow";
+				ctx->parse_next_block = preparsed_parse_eof;
+				return;
+			}
 
 			if (parent_end > part_end) {
 				ctx->parse_next_block = preparsed_parse_epilogue_init;
@@ -71,16 +94,20 @@ static int preparsed_parse_prologue_finish(struct message_parser_ctx *ctx,
 static int preparsed_parse_body_more(struct message_parser_ctx *ctx,
 				     struct message_block *block_r)
 {
-	uoff_t end_offset = ctx->part->physical_pos +
-		ctx->part->header_size.physical_size +
-		ctx->part->body_size.physical_size;
+	uoff_t end_offset;
 	bool full;
 	int ret;
+
+	if (!preparsed_part_end(ctx->part, &end_offset) ||
+	    end_offset < ctx->input->v_offset) {
+		ctx->broken_reason = "Part larger than its cached size";
+		return -1;
+	}
 
 	if ((ret = message_parser_read_more(ctx, block_r, &full)) <= 0)
 		return ret;
 
-	if (ctx->input->v_offset + block_r->size >= end_offset) {
+	if (block_r->size >= end_offset - ctx->input->v_offset) {
 		block_r->size = end_offset - ctx->input->v_offset;
 		ctx->parse_next_block = preparsed_parse_body_finish;
 	}
@@ -98,11 +125,15 @@ static int preparsed_parse_prologue_more(struct message_parser_ctx *ctx,
 
 	i_assert(ctx->part->children != NULL);
 	end_offset = ctx->part->children->physical_pos;
+	if (end_offset < ctx->input->v_offset) {
+		ctx->broken_reason = "Part starts before its cached position";
+		return -1;
+	}
 
 	if ((ret = message_parser_read_more(ctx, block_r, &full)) <= 0)
 		return ret;
 
-	if (ctx->input->v_offset + block_r->size >= end_offset) {
+	if (block_r->size >= end_offset - ctx->input->v_offset) {
 		/* we've got the full prologue: clip off the initial boundary */
 		block_r->size = end_offset - ctx->input->v_offset;
 		cur = block_r->data + block_r->size - 1;
@@ -153,11 +184,10 @@ static int preparsed_parse_prologue_more(struct message_parser_ctx *ctx,
 	else
 		boundary_min_start = 0;
 
-	if (ctx->input->v_offset + block_r->size >= boundary_min_start) {
-		if (boundary_min_start <= ctx->input->v_offset)
-			return 0;
+	if (boundary_min_start <= ctx->input->v_offset)
+		return 0;
+	if (block_r->size >= boundary_min_start - ctx->input->v_offset)
 		block_r->size = boundary_min_start - ctx->input->v_offset;
-	}
 	ctx->skip = block_r->size;
 	return 1;
 }
@@ -165,16 +195,20 @@ static int preparsed_parse_prologue_more(struct message_parser_ctx *ctx,
 static int preparsed_parse_epilogue_more(struct message_parser_ctx *ctx,
 					 struct message_block *block_r)
 {
-	uoff_t end_offset = ctx->part->physical_pos +
-		ctx->part->header_size.physical_size +
-		ctx->part->body_size.physical_size;
+	uoff_t end_offset;
 	bool full;
 	int ret;
+
+	if (!preparsed_part_end(ctx->part, &end_offset) ||
+	    end_offset < ctx->input->v_offset) {
+		ctx->broken_reason = "Part larger than its cached size";
+		return -1;
+	}
 
 	if ((ret = message_parser_read_more(ctx, block_r, &full)) <= 0)
 		return ret;
 
-	if (ctx->input->v_offset + block_r->size >= end_offset) {
+	if (block_r->size >= end_offset - ctx->input->v_offset) {
 		block_r->size = end_offset - ctx->input->v_offset;
 		ctx->parse_next_block = preparsed_parse_body_finish;
 	}
@@ -186,12 +220,16 @@ static int
 preparsed_parse_epilogue_skip_boundary_line(struct message_parser_ctx *ctx,
 					    struct message_block *block_r)
 {
-	uoff_t end_offset = ctx->part->physical_pos +
-		ctx->part->header_size.physical_size +
-		ctx->part->body_size.physical_size;
+	uoff_t end_offset;
 	const unsigned char *ptr;
 	bool full;
 	int ret;
+
+	if (!preparsed_part_end(ctx->part, &end_offset) ||
+	    end_offset < ctx->input->v_offset) {
+		ctx->broken_reason = "Epilogue boundary end not at expected position";
+		return -1;
+	}
 
 	if ((ret = message_parser_read_more(ctx, block_r, &full)) <= 0)
 		return ret;
@@ -203,7 +241,7 @@ preparsed_parse_epilogue_skip_boundary_line(struct message_parser_ctx *ctx,
 	ctx->skip = ptr != NULL ?
 		(size_t)(ptr - block_r->data) + 1 : block_r->size;
 
-	if (end_offset < ctx->input->v_offset + ctx->skip) {
+	if (ctx->skip > end_offset - ctx->input->v_offset) {
 		ctx->broken_reason = "Epilogue boundary end not at expected position";
 		return -1;
 	}
@@ -217,15 +255,15 @@ preparsed_parse_epilogue_skip_boundary_line(struct message_parser_ctx *ctx,
 static int preparsed_parse_epilogue_boundary(struct message_parser_ctx *ctx,
 					     struct message_block *block_r)
 {
-	uoff_t end_offset = ctx->part->physical_pos +
-		ctx->part->header_size.physical_size +
-		ctx->part->body_size.physical_size;
+	uoff_t end_offset;
 	const unsigned char *data, *cur;
 	size_t size;
 	bool full;
 	int ret;
 
-	if (end_offset - ctx->input->v_offset < 7) {
+	if (!preparsed_part_end(ctx->part, &end_offset) ||
+	    end_offset < ctx->input->v_offset ||
+	    end_offset - ctx->input->v_offset < 7) {
 		ctx->broken_reason = "Epilogue position is wrong";
 		return -1;
 	}
@@ -253,10 +291,10 @@ static int preparsed_parse_epilogue_boundary(struct message_parser_ctx *ctx,
 	/* find the end of the line */
 	cur += 3;
 	if ((cur = memchr(cur, '\n', size - (cur-data))) == NULL) {
-		if (end_offset < ctx->input->v_offset + size) {
+		if (size > end_offset - ctx->input->v_offset) {
 			ctx->broken_reason = "Epilogue boundary end not at expected position";
 			return -1;
-		} else if (ctx->input->v_offset + size < end_offset &&
+		} else if (size < end_offset - ctx->input->v_offset &&
 			   size < BOUNDARY_END_MAX_LEN &&
 			   !ctx->input->eof && !full) {
 			ctx->want_count = BOUNDARY_END_MAX_LEN;
@@ -281,10 +319,10 @@ static int preparsed_parse_epilogue_boundary(struct message_parser_ctx *ctx,
 static int preparsed_parse_body_init(struct message_parser_ctx *ctx,
 				     struct message_block *block_r)
 {
-	uoff_t offset = ctx->part->physical_pos +
-		ctx->part->header_size.physical_size;
+	uoff_t offset;
 
-	if (offset < ctx->input->v_offset) {
+	if (!preparsed_part_header_end(ctx->part, &offset) ||
+	    offset < ctx->input->v_offset) {
 		/* header was actually larger than the cached size suggested */
 		ctx->broken_reason = "Header larger than its cached size";
 		return -1;
@@ -304,9 +342,12 @@ static int preparsed_parse_body_init(struct message_parser_ctx *ctx,
 static int preparsed_parse_epilogue_init(struct message_parser_ctx *ctx,
 					 struct message_block *block_r)
 {
-	uoff_t offset = ctx->part->physical_pos +
-		ctx->part->header_size.physical_size +
-		ctx->part->body_size.physical_size;
+	uoff_t offset;
+
+	if (!preparsed_part_end(ctx->part, &offset)) {
+		ctx->broken_reason = "Part larger than its cached size";
+		return -1;
+	}
 
 	ctx->part = ctx->part->parent;
 
@@ -371,9 +412,10 @@ static int preparsed_parse_next_header(struct message_parser_ctx *ctx,
 	block_r->hdr = NULL;
 	block_r->size = 0;
 
+	uoff_t header_end;
 	i_assert(ctx->skip == 0);
-	if (ctx->input->v_offset != ctx->part->physical_pos +
-	    ctx->part->header_size.physical_size) {
+	if (!preparsed_part_header_end(ctx->part, &header_end) ||
+	    ctx->input->v_offset != header_end) {
 		ctx->broken_reason = "Cached header size mismatch";
 		return -1;
 	}

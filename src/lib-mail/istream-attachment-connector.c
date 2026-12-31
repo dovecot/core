@@ -53,13 +53,29 @@ int istream_attachment_connector_add(struct istream_attachment_connector *conn,
 		return -1;
 	}
 	base_prefix_size = start_offset - conn->encoded_offset;
-	if (start_offset + encoded_size > conn->msg_size) {
+	if (start_offset > conn->msg_size ||
+	    encoded_size > conn->msg_size - start_offset) {
 		*error_r = t_strdup_printf(
 			"Attachment %s points outside message "
 			"(%"PRIuUOFF_T" + %"PRIuUOFF_T" > %"PRIuUOFF_T")",
 			i_stream_get_name(decoded_input),
 			start_offset, encoded_size,
 			conn->msg_size);
+		return -1;
+	}
+	if (base_prefix_size > UOFF_T_MAX - conn->base_input_offset) {
+		*error_r = t_strdup_printf(
+			"Attachment %s base offset overflows "
+			"(%"PRIuUOFF_T" + %"PRIuUOFF_T")",
+			i_stream_get_name(decoded_input),
+			conn->base_input_offset, base_prefix_size);
+		return -1;
+	}
+	if (base64_blocks_per_line > UINT_MAX / 4) {
+		*error_r = t_strdup_printf(
+			"Attachment %s has invalid base64 blocks per line (%u)",
+			i_stream_get_name(decoded_input),
+			base64_blocks_per_line);
 		return -1;
 	}
 
