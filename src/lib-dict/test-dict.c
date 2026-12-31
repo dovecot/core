@@ -1,10 +1,14 @@
 /* Copyright (c) Dovecot authors, see top-level COPYING file */
 
 #include "lib.h"
+#include "ioloop.h"
+#include "net.h"
+#include "write-full.h"
 #include "settings.h"
 #include "dict-private.h"
 #include "test-common.h"
 #include "test-dir.h"
+#include "test-subprocess.h"
 
 #include <unistd.h>
 #include <fcntl.h>
@@ -471,6 +475,93 @@ static void test_dict_file_fsync(void)
 	test_end();
 }
 
+struct test_dict_redis_server_ctx {
+	int listen_fd;
+	const char *reply;
+};
+
+static int test_dict_redis_server(struct test_dict_redis_server_ctx *ctx)
+{
+	char req[256];
+	int fd;
+
+	alarm(5);
+	net_set_nonblock(ctx->listen_fd, FALSE);
+	fd = net_accept(ctx->listen_fd, NULL, NULL);
+	if (fd < 0)
+		i_fatal("net_accept() failed: %m");
+	net_set_nonblock(fd, FALSE);
+	if (read(fd, req, sizeof(req)) < 0)
+		i_fatal("read() failed: %m");
+	if (write_full(fd, ctx->reply, strlen(ctx->reply)) < 0)
+		i_fatal("write_full() failed: %m");
+	i_close_fd(&fd);
+	i_close_fd(&ctx->listen_fd);
+	return 0;
+}
+
+static void
+test_dict_redis_reply_one(const char *reply,
+			  int expected_ret, const char *expected_value)
+{
+	static const char *const sock_path = ".test-dict-redis.sock";
+	const struct dict_op_settings op_set = { };
+	struct settings_simple test_set;
+	struct dict *dict;
+	const char *value = NULL, *error = NULL;
+	struct test_dict_redis_server_ctx sctx;
+	int ret;
+
+	i_unlink_if_exists(sock_path);
+	sctx.listen_fd = net_listen_unix(sock_path, 1);
+	if (sctx.listen_fd == -1)
+		i_fatal("net_listen_unix(%s) failed: %m", sock_path);
+	sctx.reply = reply;
+
+	test_subprocess_fork(test_dict_redis_server, &sctx, FALSE);
+	i_close_fd(&sctx.listen_fd);
+
+	settings_simple_init(&test_set, (const char *const []) {
+		"dict", "redis",
+		"dict/redis/redis_socket_path", sock_path,
+		"dict/redis/redis_request_timeout", "2s",
+		NULL,
+	});
+	if (dict_init_auto(test_set.event, &dict, &error) <= 0)
+		i_fatal("dict_init_auto() failed: %s", error);
+
+	ret = dict_lookup(dict, &op_set, pool_datastack_create(),
+			  DICT_PATH_SHARED"k", &value, &error);
+	test_assert_cmp(ret, ==, expected_ret);
+	if (expected_value != NULL)
+		test_assert_strcmp(value, expected_value);
+	else
+		test_assert(error != NULL);
+
+	dict_deinit(&dict);
+	settings_simple_deinit(&test_set);
+	test_subprocess_wait_all(5);
+	i_unlink_if_exists(sock_path);
+}
+
+static void test_dict_redis_bulk_size_overflow(void)
+{
+	struct ioloop *ioloop;
+
+	test_begin("dict redis bulk size overflow");
+	ioloop = io_loop_create();
+	/* Control: valid bulk string reply */
+	test_dict_redis_reply_one("$5\r\nhello\r\n", 1, "hello");
+	/* UINT_MAX - 1 and UINT_MAX would wrap bytes_left + 2 to 0 and 1,
+	   underflowing str_len(last_reply) - 2 in str_truncate(). */
+	test_dict_redis_reply_one(
+		t_strdup_printf("$%u\r\n", UINT_MAX - 1), -1, NULL);
+	test_dict_redis_reply_one(
+		t_strdup_printf("$%u\r\nx", UINT_MAX), -1, NULL);
+	io_loop_destroy(&ioloop);
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -482,13 +573,17 @@ int main(void)
 		test_dict_file_iterate_replaced_commit,
 		test_dict_file_read_error,
 		test_dict_file_fsync,
+		test_dict_redis_bulk_size_overflow,
 		NULL
 	};
 	int ret;
 
+	test_subprocesses_init();
 	test_dir_init("dict");
 	dict_driver_register(&dict_driver_file);
+	dict_driver_register(&dict_driver_redis);
 	ret = test_run(test_functions);
+	dict_driver_unregister(&dict_driver_redis);
 	dict_driver_unregister(&dict_driver_file);
 	return ret;
 }

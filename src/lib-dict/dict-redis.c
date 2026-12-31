@@ -227,6 +227,8 @@ static int redis_input_get(struct redis_connection *conn, const char **error_r)
 	const char *line;
 
 	if (conn->bytes_left == 0) {
+		unsigned int bytes_left;
+
 		/* read the size first */
 		line = i_stream_next_line(conn->conn.input);
 		if (line == NULL)
@@ -239,12 +241,13 @@ static int redis_input_get(struct redis_connection *conn, const char **error_r)
 			redis_input_state_remove(conn->dict);
 			return 1;
 		}
-		if (line[0] != '$' || str_to_uint(line+1, &conn->bytes_left) < 0) {
+		if (line[0] != '$' || str_to_uint(line+1, &bytes_left) < 0 ||
+		    bytes_left > UINT_MAX - 2) {
 			*error_r = t_strdup_printf(
 				"redis: Unexpected input (wanted $size): %s", line);
 			return -1;
 		}
-		conn->bytes_left += 2; /* include trailing CRLF */
+		conn->bytes_left = bytes_left + 2; /* include trailing CRLF */
 	}
 
 	data = i_stream_get_data(conn->conn.input, &size);
