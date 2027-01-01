@@ -2987,6 +2987,16 @@ reassign_unwanted_uids(struct dsync_mailbox_importer *importer,
 	return ret < 0 ? -1 : 0;
 }
 
+static void
+dsync_mailbox_import_drop_unsaved_uids(struct dsync_mailbox_importer *importer)
+{
+	/* remove wanted_uids that weren't actually saved */
+	array_delete(&importer->wanted_uids,
+		     array_count(&importer->saved_uids),
+		     array_count(&importer->wanted_uids) -
+		     array_count(&importer->saved_uids));
+}
+
 static int
 dsync_mailbox_import_commit(struct dsync_mailbox_importer *importer, bool final)
 {
@@ -3005,11 +3015,7 @@ dsync_mailbox_import_commit(struct dsync_mailbox_importer *importer, bool final)
 		e_error(importer->event, "Save commit failed: %s",
 			mailbox_get_last_internal_error(
 				importer->box, &importer->mail_error));
-		/* removed wanted_uids that weren't actually saved */
-		array_delete(&importer->wanted_uids,
-			     array_count(&importer->saved_uids),
-			     array_count(&importer->wanted_uids) -
-			     array_count(&importer->saved_uids));
+		dsync_mailbox_import_drop_unsaved_uids(importer);
 		mailbox_transaction_rollback(&importer->trans);
 		ret = -1;
 	} else {
@@ -3042,6 +3048,7 @@ static int dsync_mailbox_import_finish(struct dsync_mailbox_importer *importer,
 				       const char **changes_during_sync_r)
 {
 	struct mailbox_update update;
+	bool synced = TRUE;
 	int ret;
 
 	if (importer->failed &&
@@ -3056,6 +3063,7 @@ static int dsync_mailbox_import_finish(struct dsync_mailbox_importer *importer,
 		mail_free(&importer->ext_mail);
 		mailbox_transaction_rollback(&importer->ext_trans);
 		mailbox_transaction_rollback(&importer->trans);
+		dsync_mailbox_import_drop_unsaved_uids(importer);
 		ret = -1;
 	} else {
 		ret = dsync_mailbox_import_commit(importer, TRUE);
@@ -3066,6 +3074,7 @@ static int dsync_mailbox_import_finish(struct dsync_mailbox_importer *importer,
 		e_error(importer->event, "Sync failed: %s",
 			mailbox_get_last_internal_error(
 				importer->box, &importer->mail_error));
+		synced = FALSE;
 		ret = -1;
 	}
 
@@ -3096,9 +3105,15 @@ static int dsync_mailbox_import_finish(struct dsync_mailbox_importer *importer,
 		}
 	}
 
-	if (ret == 0) {
+	if (ret == 0 || (synced && !importer->revert_local_changes)) {
 		/* give new UIDs to messages that got saved with unwanted UIDs.
-		   do it only if the whole transaction succeeded. */
+		   do it also after a failure, because some of the mails may
+		   have been committed already. if a mail that was added
+		   locally during the sync was left below them, the next dsync
+		   would expunge it. (that can still happen if the process is
+		   killed after an intermediate commit.) when reverting local
+		   changes the next dsync is supposed to expunge it, so then
+		   this isn't needed after a failure. */
 		if (reassign_unwanted_uids(importer, changes_during_sync_r) < 0)
 			ret = -1;
 	}

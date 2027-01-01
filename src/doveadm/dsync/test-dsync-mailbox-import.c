@@ -24,7 +24,7 @@ struct test_import {
 	const char *name;
 	struct test_import_mail local_mails[5];
 	uint32_t local_uid_next;
-	struct test_import_mail remote_mails[6];
+	struct test_import_mail remote_mails[7];
 	uint32_t remote_uid_next;
 	/* GUIDs of the mails that are saved locally during the import */
 	const char *new_local_guids[5];
@@ -39,6 +39,8 @@ struct test_import {
 	bool finished;
 	/* uid:guid list of the local mails afterwards */
 	const char *result;
+	/* The same after intermediate commits, if it differs */
+	const char *intermediate_result;
 };
 
 static const struct test_import import_tests[] = {
@@ -109,6 +111,61 @@ static const struct test_import import_tests[] = {
 		.recv_count = 2,
 		.finished = TRUE,
 		/* the other new mails must still be moved */
+		.result = "1:old 7:r7 8:r8 9:n1 10:n3",
+	},
+	{
+		.name = "local mail saved during import",
+		.local_mails = { { 1, "old" } },
+		.local_uid_next = 2,
+		.remote_mails = {
+			{ 1, "old" }, { 4, "r4" }, { 5, "r5" }, { 6, "r6" }
+		},
+		.remote_uid_next = 7,
+		.new_local_guids = { "new" },
+		.recv_count = 2,
+		/* the new mail must not be left below the received mails */
+		.result = "1:old 4:r4 5:r5 6:new",
+	},
+	{
+		.name = "local mail saved during import, UID conflict",
+		.local_mails = { { 1, "old" } },
+		.local_uid_next = 2,
+		.remote_mails = {
+			{ 1, "old" }, { 2, "r2" }, { 3, "r3" }, { 4, "r4" }
+		},
+		.remote_uid_next = 5,
+		.new_local_guids = { "new" },
+		.recv_count = 2,
+		.result = "1:old 3:r3 5:new 6:r2",
+	},
+	{
+		.name = "local mail saved during import, duplicate GUID in remote",
+		.local_mails = { { 1, "old" } },
+		.local_uid_next = 2,
+		.remote_mails = {
+			{ 1, "old" }, { 4, "r4" }, { 5, "r5" }, { 6, "r6" },
+			{ 7, "r7" }, { 8, "r6" }
+		},
+		.remote_uid_next = 9,
+		.new_local_guids = { "new" },
+		.recv_count = 3,
+		/* everything is rolled back */
+		.result = "1:old 2:new",
+		/* only the mails after the intermediate commit are rolled
+		   back */
+		.intermediate_result = "1:old 4:r4 5:r5 6:new",
+	},
+	{
+		.name = "local mails saved during import, some expunged",
+		.local_mails = { { 1, "old" } },
+		.local_uid_next = 2,
+		.remote_mails = {
+			{ 1, "old" }, { 7, "r7" }, { 8, "r8" }, { 9, "r9" }
+		},
+		.remote_uid_next = 10,
+		.new_local_guids = { "n1", "n2", "n3", "n4" },
+		.expunge_uids = { 3, 5 },
+		.recv_count = 2,
 		.result = "1:old 7:r7 8:r8 9:n1 10:n3",
 	},
 };
@@ -347,6 +404,7 @@ static void test_dsync_mailbox_import(void)
 	for (i = 0; i < N_ELEMENTS(commit_msgs_intervals); i++)
 	for (j = 0; j < N_ELEMENTS(import_tests); j++) T_BEGIN {
 		const struct test_import *test = &import_tests[j];
+		const char *result = test->result;
 		struct test_mail_storage_settings set = {
 			.driver = drivers[d],
 		};
@@ -362,7 +420,10 @@ static void test_dsync_mailbox_import(void)
 
 		test_import_save_mails(box, test);
 		test_import_run(box, test, commit_msgs_intervals[i]);
-		test_assert_strcmp(test_import_get_mails(box), test->result);
+		if (commit_msgs_intervals[i] < test->recv_count &&
+		    test->intermediate_result != NULL)
+			result = test->intermediate_result;
+		test_assert_strcmp(test_import_get_mails(box), result);
 
 		mailbox_free(&box);
 		test_mail_storage_deinit_user(ctx);
