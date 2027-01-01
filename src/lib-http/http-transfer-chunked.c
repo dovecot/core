@@ -223,24 +223,20 @@ http_transfer_chunked_parse(struct http_transfer_chunked_istream *tcstream)
 				tcstream->state = HTTP_CHUNKED_PARSE_STATE_EXT;
 				if (tcstream->cur >= tcstream->end)
 					return 0;
-			} else if ((ret = http_transfer_chunked_skip_qdtext(tcstream)) <= 0) {
-				if (ret < 0) {
-					io_stream_set_error(
-						&tcstream->istream.iostream,
-						"Invalid chunked extension value");
-				}
-				return ret;
 			} else if (*tcstream->cur == '\\') {
 				tcstream->cur++;
 				tcstream->state = HTTP_CHUNKED_PARSE_STATE_EXT_VALUE_ESCAPE;
 				if (tcstream->cur >= tcstream->end)
 					return 0;
-			} else {
+			} else if (!http_char_is_qdtext(*tcstream->cur)) {
 				io_stream_set_error(
 					&tcstream->istream.iostream,
 					"Invalid character %s in chunked extension value string",
 					_chr_sanitize(*tcstream->cur));
 				return -1;
+			} else if (http_transfer_chunked_skip_qdtext(tcstream) == 0) {
+				/* need more data */
+				return 0;
 			}
 			break;
 		case HTTP_CHUNKED_PARSE_STATE_EXT_VALUE_ESCAPE:
@@ -252,6 +248,7 @@ http_transfer_chunked_parse(struct http_transfer_chunked_istream *tcstream)
 					_chr_sanitize(*tcstream->cur));
 				return -1;
 			}
+			tcstream->cur++;
 			tcstream->state =
 				HTTP_CHUNKED_PARSE_STATE_EXT_VALUE_STRING;
 			if (tcstream->cur >= tcstream->end)
