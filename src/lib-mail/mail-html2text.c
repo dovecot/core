@@ -16,14 +16,10 @@ enum html_state {
 	HTML_STATE_TEXT,
 	/* tag outside "quoted string" */
 	HTML_STATE_TAG,
-	/* tag inside "double quoted string" */
+	/* tag inside "double quoted" attribute value */
 	HTML_STATE_TAG_DQUOTED,
-	/* tag -> "escape\ */
-	HTML_STATE_TAG_DQUOTED_ESCAPE,
-	/* tag inside 'single quoted string' */
+	/* tag inside 'single quoted' attribute value */
 	HTML_STATE_TAG_SQUOTED,
-	/* tag -> 'escape\ */
-	HTML_STATE_TAG_SQUOTED_ESCAPE,
 	/* comment */
 	HTML_STATE_COMMENT,
 	/* comment is ending, we've seen "--" and now just waiting for ">" */
@@ -46,6 +42,10 @@ struct mail_html2text {
 	   mail_html2text_more() call, or '\0' if nothing was written yet.
 	   Used when the caller passes an empty output buffer. */
 	unsigned char last_output_char;
+	/* Inside a tag, the last non-whitespace character was '='. Only then
+	   does a quote start a quoted attribute value, as in the HTML
+	   tokenizer's "before attribute value" state. */
+	bool tag_after_equals;
 };
 
 static struct {
@@ -223,12 +223,13 @@ parse_data(struct mail_html2text *ht,
 			}
 			break;
 		case HTML_STATE_TAG:
-			if (c == '"')
-				ht->state = HTML_STATE_TAG_DQUOTED;
-			else if (c == '\'')
-				ht->state = HTML_STATE_TAG_SQUOTED;
-			else if (c == '>') {
+			if ((c == '"' || c == '\'') && ht->tag_after_equals) {
+				ht->state = c == '"' ? HTML_STATE_TAG_DQUOTED :
+					HTML_STATE_TAG_SQUOTED;
+				ht->tag_after_equals = FALSE;
+			} else if (c == '>') {
 				ht->state = HTML_STATE_TEXT;
+				ht->tag_after_equals = FALSE;
 				if (ht->quote_level > 0 &&
 				    (ht->flags & MAIL_HTML2TEXT_FLAG_SKIP_QUOTED) == 0) {
 					buffer_append(output, "\n>", 2);
@@ -237,25 +238,23 @@ parse_data(struct mail_html2text *ht,
 				}
 				ht->add_newline = FALSE;
 				mail_html2text_add_space(ht, output);
+			} else if (c == '=') {
+				ht->tag_after_equals = TRUE;
+			} else if (!HTML_WHITESPACE(c)) {
+				/* Anything else, including a stray quote, is
+				   part of an attribute name or an unquoted
+				   value, like in the HTML tokenizer. */
+				ht->tag_after_equals = FALSE;
 			}
 			break;
 		case HTML_STATE_TAG_DQUOTED:
+			/* Backslash has no special meaning in HTML. */
 			if (c == '"')
 				ht->state = HTML_STATE_TAG;
-			else if (c == '\\')
-				ht->state = HTML_STATE_TAG_DQUOTED_ESCAPE;
-			break;
-		case HTML_STATE_TAG_DQUOTED_ESCAPE:
-			ht->state = HTML_STATE_TAG_DQUOTED;
 			break;
 		case HTML_STATE_TAG_SQUOTED:
 			if (c == '\'')
 				ht->state = HTML_STATE_TAG;
-			else if (c == '\\')
-				ht->state = HTML_STATE_TAG_SQUOTED_ESCAPE;
-			break;
-		case HTML_STATE_TAG_SQUOTED_ESCAPE:
-			ht->state = HTML_STATE_TAG_SQUOTED;
 			break;
 		case HTML_STATE_COMMENT:
 			if (c == '-') {
@@ -270,7 +269,20 @@ parse_data(struct mail_html2text *ht,
 		case HTML_STATE_COMMENT_END:
 			if (c == '>')
 				ht->state = HTML_STATE_TEXT;
-			else if (!HTML_WHITESPACE(c))
+			else if (c == '-') {
+				/* "--->" and "----- -->" still end the comment,
+				   as in the HTML tokenizer's comment end state. */
+			} else if (c == '!') {
+				/* "--!>" ends the comment too. */
+				if (i+1 == size)
+					return i;
+				if (data[i+1] == '>') {
+					ht->state = HTML_STATE_TEXT;
+					i++;
+				} else {
+					ht->state = HTML_STATE_COMMENT;
+				}
+			} else if (!HTML_WHITESPACE(c))
 				ht->state = HTML_STATE_COMMENT;
 			break;
 		case HTML_STATE_SCRIPT:
