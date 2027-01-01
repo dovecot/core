@@ -241,7 +241,7 @@ static int mbase64_decode_to_utf8(string_t *dest, const char **_src)
 
 		input[2] = imap_b64dec[(uint8_t)src[2]];
 		if (input[2] == 0xff) {
-			if (src[2] != '-')
+			if (src[2] != '-' || (input[1] & 0x0f) != 0)
 				return -1;
 
 			src += 2;
@@ -256,7 +256,7 @@ static int mbase64_decode_to_utf8(string_t *dest, const char **_src)
 
 		input[3] = imap_b64dec[(uint8_t)src[3]];
 		if (input[3] == 0xff) {
-			if (src[3] != '-')
+			if (src[3] != '-' || (input[2] & 0x03) != 0)
 				return -1;
 
 			src += 3;
@@ -365,13 +365,13 @@ bool imap_utf7_is_valid(const char *src)
 		if (*p < 0x20 || *p >= 0x7f)
 			return FALSE;
 		if (*p == '&') {
-			/* slow scan */
+			/* imap_utf7_to_utf8() validates the entire remaining
+			   string starting at p. */
 			T_BEGIN {
 				string_t *tmp = t_str_new(128);
 				ret = imap_utf7_to_utf8(p, tmp);
 			} T_END;
-			if (ret < 0)
-				return FALSE;
+			return ret == 0;
 		}
 	}
 	return TRUE;

@@ -74,6 +74,8 @@ int imap_seq_set_parse(const char *str, ARRAY_TYPE(seq_range) *dest)
 
 		if (*str == ',')
 			str++;
+		else if (*str != '\0')
+			return -1;
 	} while (*str != '\0');
 	return 0;
 }

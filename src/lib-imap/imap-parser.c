@@ -60,6 +60,7 @@ struct imap_parser {
 	const char *error_msg;
 
 	bool literal_minus:1;
+	bool literal_have_digits:1;
 	bool literal_skip_crlf:1;
 	bool literal_skipped_cr:1;
 	bool literal_nonsync:1;
@@ -141,6 +142,7 @@ void imap_parser_reset(struct imap_parser *parser)
 	parser->error = IMAP_PARSE_ERROR_NONE;
 	parser->error_msg = NULL;
 
+	parser->literal_have_digits = FALSE;
 	parser->literal_skip_crlf = FALSE;
 	parser->literal_skipped_cr = FALSE;
 	parser->eol = FALSE;
@@ -379,12 +381,6 @@ static bool imap_parser_read_string(struct imap_parser *parser,
 			break;
 		}
 
-		if (data[i] == '\0') {
-			parser->error = IMAP_PARSE_ERROR_BAD_SYNTAX;
-			parser->error_msg = "NULs not allowed in strings";
-			return FALSE;
-		}
-
 		if (data[i] == '\\') {
 			if (i+1 == data_size) {
 				/* known data ends with '\' - leave it to
@@ -399,8 +395,15 @@ static bool imap_parser_read_string(struct imap_parser *parser,
 			i++;
 		}
 
-		/* check linebreaks here, so escaping CR/LF isn't possible.
-		   string always ends with '"', so it's an error if we found
+		/* check NUL and linebreaks here, so escaping them isn't
+		   possible. */
+		if (data[i] == '\0') {
+			parser->error = IMAP_PARSE_ERROR_BAD_SYNTAX;
+			parser->error_msg = "NULs not allowed in strings";
+			return FALSE;
+		}
+
+		/* string always ends with '"', so it's an error if we found
 		   a linebreak.. */
 		if (is_linebreak(data[i]) &&
 		    (parser->flags & IMAP_PARSE_FLAG_MULTILINE_STR) == 0) {
@@ -460,6 +463,11 @@ static bool imap_parser_read_literal(struct imap_parser *parser,
 	/* expecting digits + "}" */
 	for (i = parser->cur_pos; i < data_size; i++) {
 		if (data[i] == '}') {
+			if (!parser->literal_have_digits) {
+				parser->error = IMAP_PARSE_ERROR_BAD_SYNTAX;
+				parser->error_msg = "Invalid literal size";
+				return FALSE;
+			}
 			parser->line_size += i+1;
 			i_stream_skip(parser->input, i+1);
 			return imap_parser_literal_end(parser);
@@ -472,6 +480,11 @@ static bool imap_parser_read_literal(struct imap_parser *parser,
 		}
 
 		if (data[i] == '+') {
+			if (!parser->literal_have_digits) {
+				parser->error = IMAP_PARSE_ERROR_BAD_SYNTAX;
+				parser->error_msg = "Invalid literal size";
+				return FALSE;
+			}
 			parser->literal_nonsync = TRUE;
 			continue;
 		}
@@ -492,6 +505,7 @@ static bool imap_parser_read_literal(struct imap_parser *parser,
 		}
 		parser->literal_size = parser->literal_size * 10 +
 			(data[i] - '0');
+		parser->literal_have_digits = TRUE;
 	}
 
 	parser->cur_pos = i;
@@ -670,12 +684,14 @@ static bool imap_parser_read_arg(struct imap_parser *parser)
 			}
 			parser->cur_type = ARG_PARSE_LITERAL8;
 			parser->literal_size = 0;
+			parser->literal_have_digits = FALSE;
 			parser->literal_nonsync = FALSE;
 			parser->literal8 = TRUE;
 			break;
 		case '{':
 			parser->cur_type = ARG_PARSE_LITERAL;
 			parser->literal_size = 0;
+			parser->literal_have_digits = FALSE;
 			parser->literal_nonsync = FALSE;
 			parser->literal8 = FALSE;
 			break;
@@ -943,12 +959,48 @@ int imap_parser_finish_line(struct imap_parser *parser, unsigned int count,
 	ret = imap_parser_read_args(parser, count, flags, args_r);
 	if (ret == -1)
 		return -1;
-	if (ret == -2) {
-		/* we should have noticed end of everything except atom */
-		if (parser->cur_type == ARG_PARSE_ATOM) {
-			data = i_stream_get_data(parser->input, &data_size);
-			imap_parser_save_arg(parser, data, data_size);
+	if (ret >= 0)
+		return ret;
+
+	/* ret == -2: assume LF at end of input stream */
+	data = i_stream_get_data(parser->input, &data_size);
+	switch (parser->cur_type) {
+	case ARG_PARSE_NONE:
+		if (data_size == 1 && data[0] == '~') {
+			/* Lone trailing '~' cannot start literal8 at EOF. */
+			parser->cur_type = ARG_PARSE_ATOM;
+			imap_parser_save_arg(parser, data, 1);
+			parser->cur_pos = 1;
 		}
+		break;
+	case ARG_PARSE_ATOM:
+	case ARG_PARSE_TEXT:
+		imap_parser_save_arg(parser, data, data_size);
+		break;
+	case ARG_PARSE_STRING:
+		parser->error = IMAP_PARSE_ERROR_BAD_SYNTAX;
+		parser->error_msg = "Missing '\"'";
+		break;
+	case ARG_PARSE_LITERAL:
+	case ARG_PARSE_LITERAL8:
+	case ARG_PARSE_LITERAL_DATA:
+	case ARG_PARSE_LITERAL_DATA_FORCED:
+		parser->error = IMAP_PARSE_ERROR_BAD_SYNTAX;
+		parser->error_msg = "Premature end of literal";
+		break;
+	}
+
+	if (parser->error == IMAP_PARSE_ERROR_NONE &&
+	    (flags & IMAP_PARSE_FLAG_INSIDE_LIST) != 0 && !parser->eol) {
+		parser->error = IMAP_PARSE_ERROR_BAD_SYNTAX;
+		parser->error_msg = "Missing ')'";
+	}
+	if (parser->error != IMAP_PARSE_ERROR_NONE) {
+		parser->line_size += parser->cur_pos;
+		i_stream_skip(parser->input, parser->cur_pos);
+		parser->cur_pos = 0;
+		*args_r = NULL;
+		return -1;
 	}
 	return finish_line(parser, count, args_r);
 }

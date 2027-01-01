@@ -886,6 +886,62 @@ static const struct valid_imap_url_test valid_url_tests[] = {
 		},
 		.url_parsed_end = "] Referral",
 	},
+	{
+		.url = "imap://user@example.com"
+			"/INBOX/;UID=377;URLAUTH=anonymous:internal:"
+			"4142434445464748494A4B4C4D4E4F5051525354] Referral",
+		.flags = IMAP_URL_PARSE_ALLOW_URLAUTH,
+		.url_parsed = {
+			.host = { .name = "example.com" },
+			.userid = "user",
+			.mailbox = "INBOX",
+			.uid = 377,
+			.uauth_rumpurl = "imap://user@example.com"
+				"/INBOX/;UID=377;URLAUTH=anonymous",
+			.uauth_access_application = "anonymous",
+			.uauth_mechanism = "internal",
+			.uauth_token =
+				(const unsigned char *)"ABCDEFGHIJKLMNOPQRST",
+			.uauth_token_size = 20,
+		},
+		.url_parsed_end = "] Referral",
+	},
+	{
+		.url = "imap://user@example.com"
+			"/INBOX/;UID=377;URLAUTH=anonymous] Referral",
+		.flags = IMAP_URL_PARSE_ALLOW_URLAUTH,
+		.url_parsed = {
+			.host = { .name = "example.com" },
+			.userid = "user",
+			.mailbox = "INBOX",
+			.uid = 377,
+			.uauth_rumpurl = "imap://user@example.com"
+				"/INBOX/;UID=377;URLAUTH=anonymous",
+			.uauth_access_application = "anonymous",
+		},
+		.url_parsed_end = "] Referral",
+	},
+	{
+		.url = "//user@example.com"
+			"/INBOX/;UID=377;URLAUTH=anonymous:internal:"
+			"4142434445464748494A4B4C4D4E4F5051525354] Referral",
+		.flags = IMAP_URL_PARSE_ALLOW_URLAUTH |
+			 IMAP_URL_PARSE_SCHEME_EXTERNAL,
+		.url_parsed = {
+			.host = { .name = "example.com" },
+			.userid = "user",
+			.mailbox = "INBOX",
+			.uid = 377,
+			.uauth_rumpurl = "imap://user@example.com"
+				"/INBOX/;UID=377;URLAUTH=anonymous",
+			.uauth_access_application = "anonymous",
+			.uauth_mechanism = "internal",
+			.uauth_token =
+				(const unsigned char *)"ABCDEFGHIJKLMNOPQRST",
+			.uauth_token_size = 20,
+		},
+		.url_parsed_end = "] Referral",
+	},
 };
 
 static const unsigned int valid_url_test_count = N_ELEMENTS(valid_url_tests);
@@ -1338,6 +1394,29 @@ static const struct invalid_imap_url_test invalid_url_tests[] = {
 			"0ad89fafd79f54afe4523q45aadf2afe",
 		.flags = IMAP_URL_PARSE_ALLOW_URLAUTH,
 	},
+	{
+		.url = "imap://example.com/INBOX/"
+			";UID=377;URLAUTH=anonymous:mech+1:"
+			"0ad89fafd79f54afe4523f45aadf2afe",
+		.flags = IMAP_URL_PARSE_ALLOW_URLAUTH,
+	},
+	{
+		.url = "imap://example.com/INBOX/"
+			";UID=377;URLAUTH=anonymous;FOO=bar:internal:"
+			"0ad89fafd79f54afe4523f45aadf2afe",
+		.flags = IMAP_URL_PARSE_ALLOW_URLAUTH,
+	},
+	{
+		.url = "imap://example.com/INBOX/"
+			";UID=377;URLAUTH=anonymous:in;ternal:"
+			"0ad89fafd79f54afe4523f45aadf2afe",
+		.flags = IMAP_URL_PARSE_ALLOW_URLAUTH,
+	},
+	{
+		.url = "imap://example.com/INBOX/"
+			";UID=377;EXPIRE=1969-12-31T23:59:59Z;FOO=bar",
+		.flags = IMAP_URL_PARSE_ALLOW_URLAUTH,
+	},
 };
 
 static const unsigned int invalid_url_test_count = N_ELEMENTS(invalid_url_tests);
@@ -1399,6 +1478,8 @@ static const char *parse_create_url_tests[] = {
 		"/;SECTION=HEADER.FIELDS%20(DATE%20FROM)",
 	"imap://user@host.example.com/INBOX;UIDVALIDITY=15/;UID=5"
 		"/;SECTION=TEXT/;PARTIAL=1.14;URLAUTH=user+user%3bname",
+	"imap://user@host.example.com/INBOX;UIDVALIDITY=15/;UID=5"
+		"/;SECTION=TEXT/;PARTIAL=1.14;URLAUTH=user+user%3aname",
 };
 
 static const unsigned int
