@@ -61,11 +61,16 @@ noinst_HEADERS = \
 	dsync-transaction-log-scan.h
 
 test_programs = \
+	test-dsync-brain \
 	test-dsync-mailbox-tree-sync
 
 test_libs = \
 	../../lib-test/libtest.la \
 	../../lib/liblib.la
+
+test_dsync_brain_SOURCES = test-dsync-brain.c
+test_dsync_brain_LDADD = libdsync.la $(LIBDOVECOT_STORAGE) $(LIBDOVECOT)
+test_dsync_brain_DEPENDENCIES = libdsync.la $(LIBDOVECOT_STORAGE_DEPS) $(LIBDOVECOT_DEPS)
 
 test_dsync_mailbox_tree_sync_SOURCES = test-dsync-mailbox-tree-sync.c
 test_dsync_mailbox_tree_sync_LDADD = dsync-mailbox-tree-sync.lo dsync-mailbox-tree.lo $(test_libs)
