@@ -168,6 +168,28 @@ static void test_rfc2231_parser_invalid_sequence(void)
 	run_test("rfc2231 parser invalid sequence", input, sizeof(input)-1, output);
 }
 
+static void test_rfc2231_parser_out_of_range_index(void)
+{
+	const unsigned char input[] =
+		"; key1*4294967296=foo"
+		"; key1=bar"
+		"; key2*99999999999999999999=foo"
+		"; key2=bar";
+	const char *output[] = {
+		"key1*4294967296",
+		"foo",
+		"key1",
+		"bar",
+		"key2*99999999999999999999",
+		"foo",
+		"key2",
+		"bar",
+		NULL
+	};
+	run_test("rfc2231 parser out of range index",
+		 input, sizeof(input)-1, output);
+}
+
 static void test_rfc2231_parser_encodings(void)
 {
 	const unsigned char input[] =
@@ -279,6 +301,7 @@ int main(void)
 		test_rfc2231_parser_redundant_extended_and_multisegment_keys,
 		test_rfc2231_parser_redundant_multisegment_keys,
 		test_rfc2231_parser_invalid_sequence,
+		test_rfc2231_parser_out_of_range_index,
 		test_rfc2231_parser_encodings,
 		test_rfc2231_parser_utf8_encoding,
 		test_rfc2231_parser_multi_encodings,
