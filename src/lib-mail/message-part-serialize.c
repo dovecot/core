@@ -207,6 +207,22 @@ message_part_deserialize_part(struct deserialize_context *ctx,
 			return FALSE;
 		}
 
+		/* The position checks below add the physical sizes to
+		   physical_pos. Reject sizes whose sum wraps uoff_t, because
+		   the wrapped value compares as a lower position and makes
+		   those checks accept the record. */
+		if (part->header_size.physical_size >
+		    UOFF_T_MAX - part->physical_pos) {
+			ctx->error = "header_size.physical_size too large";
+			return FALSE;
+		}
+		if (part->body_size.physical_size >
+		    UOFF_T_MAX - (part->physical_pos +
+				  part->header_size.physical_size)) {
+			ctx->error = "body_size.physical_size too large";
+			return FALSE;
+		}
+
 		if ((part->flags & (MESSAGE_PART_FLAG_MULTIPART |
 				    MESSAGE_PART_FLAG_MESSAGE_RFC822)) != 0) {
 			if (!read_next(ctx, &children_count,

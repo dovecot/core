@@ -149,6 +149,26 @@ static struct test_case {
 	test_assert(message_part_deserialize(pool, (data), (size), &error) == NULL); \
 	test_assert_strcmp(error, (expect_error))
 
+/* Append one serialized part, with virtual sizes equal to the physical ones,
+   following the layout documented in message-part-serialize.c. Needed for
+   records that message_part_serialize() refuses to produce. */
+static void append_part(buffer_t *dest, enum message_part_flags flags,
+			bool root, uoff_t physical_pos,
+			uoff_t header_size, uoff_t body_size,
+			unsigned int children_count)
+{
+	buffer_append(dest, &flags, sizeof(flags));
+	if (!root)
+		buffer_append(dest, &physical_pos, sizeof(physical_pos));
+	buffer_append(dest, &header_size, sizeof(header_size));
+	buffer_append(dest, &header_size, sizeof(header_size));
+	buffer_append(dest, &body_size, sizeof(body_size));
+	buffer_append(dest, &body_size, sizeof(body_size));
+	if ((flags & (MESSAGE_PART_FLAG_MULTIPART |
+		      MESSAGE_PART_FLAG_MESSAGE_RFC822)) != 0)
+		buffer_append(dest, &children_count, sizeof(children_count));
+}
+
 static void test_message_deserialize_errors(void)
 {
 	test_begin("message part deserialize errors");
@@ -252,6 +272,25 @@ static void test_message_deserialize_errors(void)
 		}
 	}
 	TEST_CASE(dest->data, dest->used, "physical_pos less than expected");
+	buffer_set_used_size(dest, 0);
+
+	/* physical sizes that wrap uoff_t when added to physical_pos. The
+	   first child below ends at physical_pos+2^63+2^63, which wraps to 0
+	   and lets the second child be accepted at physical_pos 0, overlapping
+	   it. */
+	append_part(dest, MESSAGE_PART_FLAG_MULTIPART, TRUE, 0,
+		    0, UOFF_T_MAX, 2);
+	append_part(dest, 0, FALSE, 0,
+		    UOFF_T_MAX / 2 + 1, UOFF_T_MAX / 2 + 1, 0);
+	append_part(dest, 0, FALSE, 0, 0, 0, 0);
+	TEST_CASE(dest->data, dest->used, "body_size.physical_size too large");
+	buffer_set_used_size(dest, 0);
+
+	append_part(dest, MESSAGE_PART_FLAG_MULTIPART, TRUE, 0,
+		    0, UOFF_T_MAX, 1);
+	append_part(dest, 0, FALSE, UOFF_T_MAX / 2 + 1,
+		    UOFF_T_MAX / 2 + 1, 0, 0);
+	TEST_CASE(dest->data, dest->used, "header_size.physical_size too large");
 	buffer_set_used_size(dest, 0);
 
 	test_end();
