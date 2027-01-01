@@ -9,13 +9,24 @@
 /* Zero-width space (&#x200B;) apparently also belongs here, but that gets a
    bit tricky to handle.. is it actually used anywhere? */
 #define HTML_WHITESPACE(c) \
-	((c) == ' ' || (c) == '\t' || (c) == '\r' || (c) == '\n')
+	((c) == ' ' || (c) == '\t' || (c) == '\r' || \
+	 (c) == '\n' || (c) == '\f')
 
 enum html_state {
 	/* regular text */
 	HTML_STATE_TEXT,
-	/* tag outside "quoted string" */
+	/* tag name */
+	HTML_STATE_TAG_NAME,
+	/* before an attribute name, or outside quotes in a declaration */
 	HTML_STATE_TAG,
+	/* attribute name */
+	HTML_STATE_TAG_ATTR_NAME,
+	/* after an attribute name */
+	HTML_STATE_TAG_ATTR_AFTER_NAME,
+	/* before an attribute value */
+	HTML_STATE_TAG_VALUE,
+	/* unquoted attribute value */
+	HTML_STATE_TAG_UNQUOTED,
 	/* tag inside "double quoted string" */
 	HTML_STATE_TAG_DQUOTED,
 	/* tag -> "escape\ */
@@ -42,6 +53,7 @@ struct mail_html2text {
 	buffer_t *input;
 	unsigned int quote_level;
 	bool add_newline;
+	bool tag_declaration;
 	/* Last character written to the output by the previous
 	   mail_html2text_more() call, or '\0' if nothing was written yet.
 	   Used when the caller passes an empty output buffer. */
@@ -72,6 +84,9 @@ parse_tag_name(struct mail_html2text *ht,
 {
 	size_t i;
 
+	ht->tag_declaration = size > 0 &&
+		(data[0] == '!' || data[0] == '?');
+
 	if (size >= 3 && memcmp(data, "!--", 3) == 0) {
 		ht->state = HTML_STATE_COMMENT;
 		return 3 + 1;
@@ -94,15 +109,15 @@ parse_tag_name(struct mail_html2text *ht,
 	if (size >= 11 && i_memcasecmp(data, "blockquote", 10) == 0 &&
 	    (HTML_WHITESPACE(data[10]) || data[10] == '>')) {
 		ht->quote_level++;
-		ht->state = HTML_STATE_TAG;
+		ht->state = HTML_STATE_TAG_NAME;
 		return 1;
 	} else if (ht->quote_level > 0 &&
 		   size >= 12 && i_memcasecmp(data, "/blockquote>", 12) == 0) {
 		ht->quote_level--;
 		if ((ht->flags & MAIL_HTML2TEXT_FLAG_SKIP_QUOTED) == 0)
 			ht->add_newline = TRUE;
-		ht->state = HTML_STATE_TAG;
-		return 1;
+		ht->state = HTML_STATE_TAG_NAME;
+		return 2;
 	}
 	if (size < 12) {
 		/* can we see the whole tag name? */
@@ -115,8 +130,9 @@ parse_tag_name(struct mail_html2text *ht,
 			return 0;
 		}
 	}
-	ht->state = HTML_STATE_TAG;
-	return 1;
+	ht->state = ht->tag_declaration ?
+		HTML_STATE_TAG : HTML_STATE_TAG_NAME;
+	return size > 0 && data[0] == '/' ? 2 : 1;
 }
 
 static bool html_entity_get_unichar(const char *name, unichar_t *chr_r)
@@ -194,6 +210,60 @@ mail_html2text_output_done(struct mail_html2text *ht, const buffer_t *output)
 		ht->last_output_char = data[output->used-1];
 }
 
+static void
+parse_tag_char(struct mail_html2text *ht, unsigned char c)
+{
+	/* Keep the existing parsing of declarations. */
+	if (ht->tag_declaration) {
+		if (c == '"')
+			ht->state = HTML_STATE_TAG_DQUOTED;
+		else if (c == '\'')
+			ht->state = HTML_STATE_TAG_SQUOTED;
+		return;
+	}
+
+	switch (ht->state) {
+	case HTML_STATE_TAG_NAME:
+		if (HTML_WHITESPACE(c) || c == '/')
+			ht->state = HTML_STATE_TAG;
+		break;
+	case HTML_STATE_TAG:
+		if (!HTML_WHITESPACE(c) && c != '/')
+			ht->state = HTML_STATE_TAG_ATTR_NAME;
+		break;
+	case HTML_STATE_TAG_ATTR_NAME:
+		if (HTML_WHITESPACE(c))
+			ht->state = HTML_STATE_TAG_ATTR_AFTER_NAME;
+		else if (c == '/')
+			ht->state = HTML_STATE_TAG;
+		else if (c == '=')
+			ht->state = HTML_STATE_TAG_VALUE;
+		break;
+	case HTML_STATE_TAG_ATTR_AFTER_NAME:
+		if (c == '=')
+			ht->state = HTML_STATE_TAG_VALUE;
+		else if (c == '/')
+			ht->state = HTML_STATE_TAG;
+		else if (!HTML_WHITESPACE(c))
+			ht->state = HTML_STATE_TAG_ATTR_NAME;
+		break;
+	case HTML_STATE_TAG_VALUE:
+		if (c == '"')
+			ht->state = HTML_STATE_TAG_DQUOTED;
+		else if (c == '\'')
+			ht->state = HTML_STATE_TAG_SQUOTED;
+		else if (!HTML_WHITESPACE(c))
+			ht->state = HTML_STATE_TAG_UNQUOTED;
+		break;
+	case HTML_STATE_TAG_UNQUOTED:
+		if (HTML_WHITESPACE(c))
+			ht->state = HTML_STATE_TAG;
+		break;
+	default:
+		i_unreached();
+	}
+}
+
 static size_t
 parse_data(struct mail_html2text *ht,
 	   const unsigned char *data, size_t size, buffer_t *output)
@@ -222,12 +292,15 @@ parse_data(struct mail_html2text *ht,
 				buffer_append_c(output, c);
 			}
 			break;
+		case HTML_STATE_TAG_NAME:
 		case HTML_STATE_TAG:
-			if (c == '"')
-				ht->state = HTML_STATE_TAG_DQUOTED;
-			else if (c == '\'')
-				ht->state = HTML_STATE_TAG_SQUOTED;
-			else if (c == '>') {
+		case HTML_STATE_TAG_ATTR_NAME:
+		case HTML_STATE_TAG_ATTR_AFTER_NAME:
+		case HTML_STATE_TAG_VALUE:
+		case HTML_STATE_TAG_UNQUOTED:
+			if (c != '>') {
+				parse_tag_char(ht, c);
+			} else {
 				ht->state = HTML_STATE_TEXT;
 				if (ht->quote_level > 0 &&
 				    (ht->flags & MAIL_HTML2TEXT_FLAG_SKIP_QUOTED) == 0) {
@@ -242,7 +315,7 @@ parse_data(struct mail_html2text *ht,
 		case HTML_STATE_TAG_DQUOTED:
 			if (c == '"')
 				ht->state = HTML_STATE_TAG;
-			else if (c == '\\')
+			else if (c == '\\' && ht->tag_declaration)
 				ht->state = HTML_STATE_TAG_DQUOTED_ESCAPE;
 			break;
 		case HTML_STATE_TAG_DQUOTED_ESCAPE:
@@ -251,7 +324,7 @@ parse_data(struct mail_html2text *ht,
 		case HTML_STATE_TAG_SQUOTED:
 			if (c == '\'')
 				ht->state = HTML_STATE_TAG;
-			else if (c == '\\')
+			else if (c == '\\' && ht->tag_declaration)
 				ht->state = HTML_STATE_TAG_SQUOTED_ESCAPE;
 			break;
 		case HTML_STATE_TAG_SQUOTED_ESCAPE:

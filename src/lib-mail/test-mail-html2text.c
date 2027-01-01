@@ -16,6 +16,9 @@ static const struct {
 	  "a&<\xE2\x99\xA3>b" },
 	{ "&", "" },
 	{ "&amp", "" },
+	/* Treat form feed like other whitespace in broken entities. */
+	{ "a&bad\f;b", "abad\f;b" },
+	{ "a&bad\t;b", "abad\t;b" },
 
 	{ "a<style>stylesheet is ignored</style>b",
 	  "a b" },
@@ -23,6 +26,9 @@ static const struct {
 	  "a b c" },
 	{ "a<!--x <p foo=\"bar\">commented tags ignored also</p> y-->b",
 	  "ab" },
+	/* Preserve the tolerant comment-end handling for whitespace. */
+	{ "a<!--hidden--\f>b", "ab" },
+	{ "a<!--hidden--\t>b", "ab" },
 	{ "a<script>javascript <p>foo</p> ignored</script>b",
 	  "a b" },
 	{ "a<scripta>b</scripta>c",
@@ -31,6 +37,62 @@ static const struct {
 	  "a b" },
 	{ "a<![CDATA[<style>]] >b</style>]]>c",
 	  "a<style>]] >b</style>c" },
+
+	/* Treat form feed as HTML whitespace. */
+	{ "<script\f>hidden</script><p>visible</p>", "visible " },
+	{ "<style\f>hidden</style><p>visible</p>", "visible " },
+	{ "<blockquote\f>hidden</blockquote><p>visible</p>",
+	  "visible " },
+
+	/* Quotes outside quoted attribute values must not swallow text. */
+	{ "<p title=\"x\"\">visible</p>", "visible " },
+	{ "<p title='x''>visible</p>", "visible " },
+	{ "<p title=x\"y>visible</p>", "visible " },
+	{ "<p title=x'y>visible</p>", "visible " },
+	{ "<p title=x=y\"z>visible</p>", "visible " },
+	{ "<p title=\"x\"\"><b>visible</b><i>second</i></p>",
+	  "visible second " },
+	{ "<p title = \"a>b\">visible</p>", "visible " },
+	{ "<p title='a>b'>visible</p>", "visible " },
+	{ "<p title=x=y>visible</p>", "visible " },
+	{ "<p title=x class=\"a>b\">visible</p>", "visible " },
+	{ "<!DOCTYPE html PUBLIC \"a>b\" \"c\"><p>visible</p>",
+	  "visible " },
+	/* Keep declaration handling local to the declaration itself. */
+	{ "<!DOCTYPE html PUBLIC \"a>b\" \"c\">"
+	  "<p title=x\"y>visible</p>", "visible " },
+	{ "<?example \"a>b\"?><p title=x\"y>visible</p>", "visible " },
+	/* Skip the leading slash before parsing the end tag's name. */
+	{ "<p>first</custom=\"x>second</p>", "first second " },
+	{ "<p title=\"hidden\">visible</p>", "visible " },
+	{ "<p title=\f\"a>b\">visible</p>", "visible " },
+	{ "<p title=x\fclass=\"a>b\">visible</p>", "visible " },
+	/* Distinguish attribute names, tag names, and value starts. */
+	{ "<p =\"x>visible</p>", "visible " },
+	{ "<custom=\"x>visible</custom>", "visible " },
+	{ "<p title=\"x\"class=\"a>b\">visible</p>", "visible " },
+	{ "<p title=x/y class=\"a>b\">visible</p>", "visible " },
+	{ "<p title \t =\n 'a>b'>visible</p>", "visible " },
+	{ "<p title=>visible</p>", "visible " },
+	{ "<p checked title=\"a>b\">visible</p>", "visible " },
+	{ "<p checked ' title=\"a>b\">visible</p>", "visible " },
+
+	/* Backslashes are literal in HTML attributes. */
+	{ "<p title=\"x\\\">visible</p>", "visible " },
+	{ "<p title='x\\'>visible</p>", "visible " },
+	{ "<p title=\"a>b\\\"><b>visible</b>", "visible " },
+	{ "<p title='a>b\\'><b>visible</b>", "visible " },
+	/* Preserve the existing declaration handling. */
+	{ "<!DOCTYPE html PUBLIC \"a\\\">b\" \"c\"><p>visible</p>",
+	  "visible " },
+	/* Preserve legacy single-quoted declaration escapes. */
+	{ "<!DOCTYPE html PUBLIC 'a\\'>b' 'c'><p>visible</p>",
+	  "visible " },
+	/* Keep declaration escapes local to the declaration itself. */
+	{ "<?example \"a\\\">b\"?><p title='x\\'>visible</p>",
+	  "visible " },
+	/* Backslashes inside quoted values must not expose attribute text. */
+	{ "<p title=\"a\\b>hidden\">visible</p>", "visible " },
 
 	{ "a<foo", "a" },
 	{ "a<blockquote", "a" },
