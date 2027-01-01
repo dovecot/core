@@ -51,6 +51,16 @@ static const struct dsync_brain_settings test_filter_max_size = {
 	.sync_max_size = TEST_SIZE_LIMIT,
 };
 
+static const struct dsync_brain_settings test_filter_until = {
+	.sync_until_timestamp = TEST_TIME_LIMIT,
+};
+static const struct dsync_brain_settings test_filter_flagged = {
+	.sync_flag = "\\Flagged",
+};
+static const struct dsync_brain_settings test_filter_not_flagged = {
+	.sync_flag = "-\\Flagged",
+};
+
 static struct mailbox *test_inbox_open(struct mail_user *user)
 {
 	struct mail_namespace *ns = mail_namespace_find_inbox(user->namespaces);
@@ -106,6 +116,23 @@ test_save_mails(struct mail_user *user, const struct test_mail *mails,
 	for (unsigned int i = 0; i < count; i++) T_BEGIN {
 		test_save_mail(user, &mails[i]);
 	} T_END;
+}
+
+static void test_expunge_mail(struct mail_user *user, uint32_t uid)
+{
+	struct mailbox *box = test_inbox_open(user);
+	struct mailbox_transaction_context *trans =
+		mailbox_transaction_begin(box, 0, __func__);
+	struct mail *mail = mail_alloc(trans, 0, NULL);
+
+	if (!mail_set_uid(mail, uid))
+		i_fatal("mail_set_uid(%u) failed", uid);
+	mail_expunge(mail);
+	mail_free(&mail);
+	if (mailbox_transaction_commit(&trans) < 0 ||
+	    mailbox_sync(box, 0) < 0)
+		i_fatal("Failed to expunge mail");
+	mailbox_free(&box);
 }
 
 static const char *test_get_mails(struct mail_user *user)
@@ -249,10 +276,71 @@ static void test_dsync_filter_existing_mails(void)
 	} T_END;
 }
 
+static void test_dsync_filter_empty_remote(void)
+{
+	static const struct {
+		const char *name;
+		const struct dsync_brain_settings *filter;
+		/* number of test_mails to use */
+		unsigned int count;
+		const char *local, *remote;
+	} tests[] = {
+		{ "since", &test_filter_since, 5,
+		  TEST_MAILS_ALL, "1=first 3=large 4=flagged 5=last" },
+		{ "until", &test_filter_until, 2,
+		  "1=first 2=old", "2=old" },
+		{ "max size", &test_filter_max_size, 5,
+		  TEST_MAILS_ALL, "1=first 2=old 4=flagged 5=last" },
+		{ "flag", &test_filter_flagged, 4,
+		  "1=first 2=old 3=large 4=flagged", "4=flagged" },
+		{ "no flag", &test_filter_not_flagged, 5,
+		  TEST_MAILS_ALL, "1=first 2=old 3=large 5=last" },
+	};
+	struct test_dsync_ctx ctx;
+
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) T_BEGIN {
+		test_begin(t_strdup_printf(
+			"dsync filter: empty remote, sync twice (%s)",
+			tests[i].name));
+		test_dsync_init(&ctx);
+		test_save_mails(ctx.users[0], test_mails, tests[i].count);
+		for (unsigned int j = 0; j < 2; j++) {
+			test_dsync(&ctx, 0, tests[i].filter);
+			test_assert_strcmp_idx(test_get_mails(ctx.users[0]),
+					       tests[i].local, j);
+			test_assert_strcmp_idx(test_get_mails(ctx.users[1]),
+					       tests[i].remote, j);
+		}
+		test_dsync_deinit(&ctx);
+		test_end();
+	} T_END;
+}
+
+static void test_dsync_filter_expunge(void)
+{
+	struct test_dsync_ctx ctx;
+
+	/* expunges found from the transaction log are still synced */
+	test_begin("dsync filter: expunge");
+	test_dsync_init(&ctx);
+	test_save_mails(ctx.users[0], test_mails, N_ELEMENTS(test_mails));
+	test_dsync(&ctx, 0, &test_filter_none);
+	test_expunge_mail(ctx.users[0], 4);
+	test_dsync(&ctx, 0, &test_filter_max_size);
+	test_assert_strcmp(test_get_mails(ctx.users[0]),
+			   "1=first 2=old 3=large 5=last");
+	test_assert_strcmp(test_get_mails(ctx.users[1]),
+			   "1=first 2=old 3=large 5=last");
+	test_dsync_deinit(&ctx);
+	test_end();
+}
+
 int main(int argc, char **argv)
 {
 	void (*const tests[])(void) = {
 		test_dsync_filter_existing_mails,
+		test_dsync_filter_empty_remote,
+		test_dsync_filter_expunge,
 		NULL
 	};
 	const char *error;
