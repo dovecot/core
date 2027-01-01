@@ -389,7 +389,9 @@ int dsync_mailbox_tree_fill(struct dsync_mailbox_tree *tree,
 		   currently. in future we could detect them and create them
 		   by creating the symlink. */
 		MAILBOX_LIST_ITER_SKIP_ALIASES |
-		MAILBOX_LIST_ITER_NO_AUTO_BOXES;
+		MAILBOX_LIST_ITER_NO_AUTO_BOXES |
+		/* needed by dsync_mailbox_info_is_wanted() */
+		MAILBOX_LIST_ITER_RETURN_SPECIALUSE;
 	const enum mailbox_list_iter_flags subs_list_flags =
 		MAILBOX_LIST_ITER_NO_AUTO_BOXES |
 		MAILBOX_LIST_ITER_SELECT_SUBSCRIBED |
