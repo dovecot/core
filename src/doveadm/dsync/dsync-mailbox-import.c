@@ -758,6 +758,16 @@ dsync_mail_change_guid_equals(struct dsync_mailbox_importer *importer,
 	return TRUE;
 }
 
+static bool
+dsync_mailbox_import_has_filter(struct dsync_mailbox_importer *importer)
+{
+	return importer->sync_since_timestamp > 0 ||
+		importer->sync_until_timestamp > 0 ||
+		importer->sync_max_size > 0 ||
+		importer->sync_flag != 0 ||
+		importer->sync_keyword != NULL;
+}
+
 static int
 importer_try_next_mail(struct dsync_mailbox_importer *importer,
 		       uint32_t wanted_uid)
@@ -772,10 +782,16 @@ importer_try_next_mail(struct dsync_mailbox_importer *importer,
 	while (importer->cur_mail->seq < importer->next_local_seq ||
 	       importer->cur_mail->uid < wanted_uid) {
 		if (!importer->cur_uid_has_change &&
-		    !importer->last_common_uid_found) {
+		    !importer->last_common_uid_found &&
+		    (importer->revert_local_changes ||
+		     !dsync_mailbox_import_has_filter(importer))) {
 			/* this message exists locally, but remote didn't send
 			   expunge-change for it. if the message's
-			   uid <= last-common-uid, it should be deleted */
+			   uid <= last-common-uid, it should be deleted.
+			   with two-way syncing it's also possible that the
+			   message was never copied to remote because of a
+			   filter, so then only the expunge-changes are
+			   trusted. */
 			seq_range_array_add(&importer->maybe_expunge_uids,
 					    importer->cur_mail->uid);
 		}

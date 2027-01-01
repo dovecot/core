@@ -361,16 +361,22 @@ int dsync_brain_sync_mailbox_open(struct dsync_brain *brain,
 		exporter_flags |= DSYNC_MAILBOX_EXPORTER_FLAG_NO_HDR_HASHES;
 	}
 
-	const struct dsync_mailbox_export_settings export_set = {
+	struct dsync_mailbox_export_settings export_set = {
 		.last_common_uid = last_common_uid,
 		.flags = exporter_flags,
 		.hdr_hash_version = brain->hdr_hash_version,
-		.sync_since_timestamp = brain->sync_since_timestamp,
-		.sync_until_timestamp = brain->sync_until_timestamp,
-		.sync_max_size = brain->sync_max_size,
 		.hashed_headers = brain->hashed_headers,
 		.parent_event = brain->event,
 	};
+	if (remote_dsync_box->messages_count == 0) {
+		/* Remote mailbox is empty - the mails that the remote would
+		   skip don't need to be exported. Otherwise they must be,
+		   because the remote may already have them and it would treat
+		   the missing mails as expunged. */
+		export_set.sync_since_timestamp = brain->sync_since_timestamp;
+		export_set.sync_until_timestamp = brain->sync_until_timestamp;
+		export_set.sync_max_size = brain->sync_max_size;
+	}
 
 	brain->box_exporter = brain->backup_recv ? NULL :
 		dsync_mailbox_export_init(brain->box, brain->log_scan,
