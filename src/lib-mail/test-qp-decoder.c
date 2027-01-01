@@ -173,8 +173,24 @@ static void test_qp_decoder(void)
 		test_assert_strcmp_idx(str_c(str), tests[i].output, i);
 
 		qp_decoder_deinit(&qp);
+		test_assert_idx(qp == NULL, i);
 		str_truncate(str, 0);
 	}
+	test_end();
+}
+
+static void test_qp_decoder_deinit(void)
+{
+	string_t *str = t_str_new(16);
+	struct qp_decoder *qp;
+
+	test_begin("qp-decoder deinit");
+	qp = qp_decoder_init(str);
+	qp_decoder_deinit(&qp);
+	test_assert(qp == NULL);
+	/* Calling deinit on a NULL pointer must be a safe no-op */
+	qp_decoder_deinit(&qp);
+	test_assert(qp == NULL);
 	test_end();
 }
 
@@ -182,6 +198,7 @@ int main(void)
 {
 	static void (*const test_functions[])(void) = {
 		test_qp_decoder,
+		test_qp_decoder_deinit,
 		NULL
 	};
 	return test_run(test_functions);
