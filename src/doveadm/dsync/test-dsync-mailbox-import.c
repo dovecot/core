@@ -8,6 +8,7 @@
 #include "test-common.h"
 #include "test-dir.h"
 #include "master-service.h"
+#include "mail-storage-private.h"
 #include "test-mail-storage-common.h"
 #include "dsync-mail.h"
 #include "dsync-brain-private.h"
@@ -25,9 +26,17 @@ struct test_import {
 	uint32_t local_uid_next;
 	struct test_import_mail remote_mails[6];
 	uint32_t remote_uid_next;
+	/* GUIDs of the mails that are saved locally during the import */
+	const char *new_local_guids[5];
+	/* UIDs of the mails that are expunged by another session while the
+	   new local mails are moved to new UIDs. One mail is expunged in each
+	   attempt to move them, just before the first mail is moved. */
+	uint32_t expunge_uids[3];
 	/* Number of mail bodies that are received before the connection
 	   is lost. */
 	unsigned int recv_count;
+	/* The connection isn't lost */
+	bool finished;
 	/* uid:guid list of the local mails afterwards */
 	const char *result;
 };
@@ -78,35 +87,147 @@ static const struct test_import import_tests[] = {
 		.recv_count = 1,
 		.result = "1:old",
 	},
+	{
+		.name = "local mail saved during import",
+		.local_mails = { { 1, "old" } },
+		.local_uid_next = 2,
+		.remote_mails = { { 1, "old" }, { 4, "r4" }, { 5, "r5" } },
+		.remote_uid_next = 6,
+		.new_local_guids = { "new" },
+		.recv_count = 2,
+		.finished = TRUE,
+		.result = "1:old 4:r4 5:r5 6:new",
+	},
+	{
+		.name = "local mails saved during import, some expunged",
+		.local_mails = { { 1, "old" } },
+		.local_uid_next = 2,
+		.remote_mails = { { 1, "old" }, { 7, "r7" }, { 8, "r8" } },
+		.remote_uid_next = 9,
+		.new_local_guids = { "n1", "n2", "n3", "n4" },
+		.expunge_uids = { 3, 5 },
+		.recv_count = 2,
+		.finished = TRUE,
+		/* the other new mails must still be moved */
+		.result = "1:old 7:r7 8:r8 9:n1 10:n3",
+	},
 };
+
+static void
+test_import_save_mail(struct mailbox_transaction_context *trans, uint32_t uid,
+		      const char *guid)
+{
+	struct mail_save_context *save_ctx;
+	struct istream *input;
+
+	input = i_stream_create_from_data("a: b\n\nbody\n", 11);
+	save_ctx = mailbox_save_alloc(trans);
+	if (uid != 0)
+		mailbox_save_set_uid(save_ctx, uid);
+	mailbox_save_set_guid(save_ctx, guid);
+	test_assert(mailbox_save_begin(&save_ctx, input) == 0);
+	while (i_stream_read(input) > 0)
+		test_assert(mailbox_save_continue(save_ctx) == 0);
+	test_assert(mailbox_save_finish(&save_ctx) == 0);
+	i_stream_unref(&input);
+}
 
 static void
 test_import_save_mails(struct mailbox *box, const struct test_import *test)
 {
 	struct mailbox_transaction_context *trans;
-	struct mail_save_context *save_ctx;
 	struct mailbox_update update = {
 		.min_next_uid = test->local_uid_next,
 	};
-	struct istream *input;
 
 	trans = mailbox_transaction_begin(box,
 			MAILBOX_TRANSACTION_FLAG_EXTERNAL |
 			MAILBOX_TRANSACTION_FLAG_ASSIGN_UIDS, __func__);
 	for (unsigned int i = 0; test->local_mails[i].uid != 0; i++) {
-		input = i_stream_create_from_data("a: b\n\nbody\n", 11);
-		save_ctx = mailbox_save_alloc(trans);
-		mailbox_save_set_uid(save_ctx, test->local_mails[i].uid);
-		mailbox_save_set_guid(save_ctx, test->local_mails[i].guid);
-		test_assert(mailbox_save_begin(&save_ctx, input) == 0);
-		while (i_stream_read(input) > 0)
-			test_assert(mailbox_save_continue(save_ctx) == 0);
-		test_assert(mailbox_save_finish(&save_ctx) == 0);
-		i_stream_unref(&input);
+		test_import_save_mail(trans, test->local_mails[i].uid,
+				      test->local_mails[i].guid);
 	}
 	test_assert(mailbox_transaction_commit(&trans) == 0);
 	test_assert(mailbox_update(box, &update) == 0);
 	test_assert(mailbox_sync(box, 0) == 0);
+}
+
+static struct mailbox *test_import_open_again(struct mailbox *import_box)
+{
+	struct mailbox *box;
+
+	box = mailbox_alloc(mailbox_get_namespace(import_box)->list,
+			    mailbox_get_vname(import_box), 0);
+	test_assert(mailbox_open(box) == 0);
+	return box;
+}
+
+static void
+test_import_save_new_local_mails(struct mailbox *import_box,
+				 const char *const *guids)
+{
+	struct mailbox_transaction_context *trans;
+	struct mailbox *box;
+
+	box = test_import_open_again(import_box);
+	trans = mailbox_transaction_begin(box,
+			MAILBOX_TRANSACTION_FLAG_EXTERNAL |
+			MAILBOX_TRANSACTION_FLAG_ASSIGN_UIDS, __func__);
+	for (; *guids != NULL; guids++)
+		test_import_save_mail(trans, 0, *guids);
+	test_assert(mailbox_transaction_commit(&trans) == 0);
+	mailbox_free(&box);
+}
+
+static void
+test_import_expunge_mail(struct mailbox *import_box, uint32_t uid)
+{
+	struct mailbox_transaction_context *trans;
+	struct mailbox *box;
+	struct mail *mail;
+
+	box = test_import_open_again(import_box);
+	test_assert(mailbox_sync(box, 0) == 0);
+	trans = mailbox_transaction_begin(box, 0, __func__);
+	mail = mail_alloc(trans, 0, NULL);
+	test_assert(mail_set_uid(mail, uid));
+	mail_expunge(mail);
+	mail_free(&mail);
+	test_assert(mailbox_transaction_commit(&trans) == 0);
+	test_assert(mailbox_sync(box, 0) == 0);
+	mailbox_free(&box);
+}
+
+static struct {
+	int (*orig_copy)(struct mail_save_context *ctx, struct mail *mail);
+	uint32_t first_uid;
+	const uint32_t *expunge_uids;
+	unsigned int attempts;
+} test_move;
+
+static int test_import_copy(struct mail_save_context *ctx, struct mail *mail)
+{
+	struct mailbox *box = ctx->transaction->box;
+	uint32_t expunge_uid;
+
+	if (!ctx->moving)
+		return test_move.orig_copy(ctx, mail);
+
+	if (mail->uid == test_move.first_uid)
+		test_move.attempts++;
+	test_assert(test_move.attempts > 0);
+	expunge_uid = test_move.expunge_uids[test_move.attempts - 1];
+	if (mail->uid == test_move.first_uid && expunge_uid != 0)
+		test_import_expunge_mail(box, expunge_uid);
+	if (mail->uid == expunge_uid &&
+	    strcmp(box->storage->name, "mdbox") == 0) {
+		/* mdbox could still copy the mail until it's purged */
+		mail_storage_set_error(box->storage, MAIL_ERROR_EXPUNGED,
+				       "Mail was expunged");
+		mailbox_save_cancel(&ctx);
+		return -1;
+	}
+	return test_move.orig_copy(ctx, mail);
 }
 
 static const char *test_import_get_mails(struct mailbox *box)
@@ -150,7 +271,9 @@ test_import_run(struct mailbox *box, const struct test_import *test,
 	uint32_t last_common_uid, last_messages_count;
 	uint64_t last_common_modseq, last_common_pvt_modseq;
 	bool pvt_too_old, require_full_resync;
+	unsigned int expunge_count = 0;
 	enum mail_error error;
+	int ret;
 
 	test_assert(dsync_transaction_log_scan_init(&brain, UINT32_MAX, 0, 0,
 						    &pvt_too_old) >= 0);
@@ -169,6 +292,18 @@ test_import_run(struct mailbox *box, const struct test_import *test,
 	while ((request = dsync_mailbox_import_next_request(importer)) != NULL)
 		test_assert(request->guid != NULL);
 
+	if (test->new_local_guids[0] != NULL)
+		test_import_save_new_local_mails(box, test->new_local_guids);
+	while (test->expunge_uids[expunge_count] != 0)
+		expunge_count++;
+	if (expunge_count > 0) {
+		i_zero(&test_move);
+		test_move.orig_copy = box->v.copy;
+		test_move.first_uid = test->local_uid_next;
+		test_move.expunge_uids = test->expunge_uids;
+		box->v.copy = test_import_copy;
+	}
+
 	/* remote sends the mails sorted by their UIDs */
 	for (unsigned int i = 0; i < test->recv_count; i++) {
 		struct dsync_mail mail = {
@@ -180,16 +315,27 @@ test_import_run(struct mailbox *box, const struct test_import *test,
 		i_stream_unref(&mail.input);
 	}
 
-	/* connection is lost */
-	test_assert(dsync_mailbox_import_deinit(&importer, FALSE,
+	/* each failed attempt logs an error */
+	test_expect_errors(expunge_count);
+	ret = dsync_mailbox_import_deinit(&importer, test->finished,
 		&last_common_uid, &last_common_modseq, &last_common_pvt_modseq,
 		&last_messages_count, &changes_during_sync,
-		&require_full_resync, &error) < 0);
-	test_assert(error == MAIL_ERROR_TEMP);
+		&require_full_resync, &error);
+	test_expect_no_more_errors();
+	if (expunge_count > 0) {
+		test_assert(ret < 0);
+		test_assert(error == MAIL_ERROR_EXPUNGED);
+	} else if (test->finished) {
+		test_assert(ret == 0);
+		test_assert(error == MAIL_ERROR_NONE);
+	} else {
+		test_assert(ret < 0);
+		test_assert(error == MAIL_ERROR_TEMP);
+	}
 	dsync_transaction_log_scan_deinit(&brain.log_scan);
 }
 
-static void test_dsync_mailbox_import_interrupted(void)
+static void test_dsync_mailbox_import(void)
 {
 	static const char *const drivers[] = { "sdbox", "mdbox", "maildir" };
 	static const unsigned int commit_msgs_intervals[] = { 100, 2 };
@@ -206,7 +352,8 @@ static void test_dsync_mailbox_import_interrupted(void)
 		};
 
 		test_begin(t_strdup_printf(
-			"dsync interrupted import: %s (%s, commit interval %u)",
+			"dsync %s import: %s (%s, commit interval %u)",
+			test->finished ? "finished" : "interrupted",
 			test->name, drivers[d], commit_msgs_intervals[i]));
 		ctx = test_mail_storage_init();
 		test_mail_storage_init_user(ctx, &set);
@@ -227,7 +374,7 @@ static void test_dsync_mailbox_import_interrupted(void)
 int main(int argc, char **argv)
 {
 	static void (*const test_functions[])(void) = {
-		test_dsync_mailbox_import_interrupted,
+		test_dsync_mailbox_import,
 		NULL
 	};
 	const enum master_service_flags service_flags =
