@@ -2,6 +2,7 @@
 
 #include "lib.h"
 #include "str.h"
+#include "time-util.h"
 #include "utc-offset.h"
 #include "utc-mktime.h"
 #include "rfc822-parser.h"
@@ -13,6 +14,8 @@
    but be forgiving also for some broken ones */
 #define IS_TIME_SEP(c) \
 	((c) == ':' || (c) == '.')
+
+#define MESSAGE_DATE_MAX_TZ_OFFSET (99 * 60 + 59)
 
 struct message_date_parser_context {
 	struct rfc822_parser_context parser;
@@ -31,7 +34,7 @@ static const char *weekday_names[] = {
 static int parse_timezone(const unsigned char *str, size_t len)
 {
 	int offset;
-	char chr;
+	unsigned char chr;
 
 	if (len == 5 && (*str == '+' || *str == '-')) {
 		/* numeric offset */
@@ -49,14 +52,16 @@ static int parse_timezone(const unsigned char *str, size_t len)
 		   RFC822 says. RFC2822 though suggests that they'd be
 		   considered as unspecified.. */
 		chr = i_toupper(*str);
+		if (chr < 'A' || chr > 'Z')
+			return 0;
 		if (chr < 'J')
-			return (*str-'A'+1) * 60;
+			return (chr - 'A' + 1) * 60;
 		if (chr == 'J')
 			return 0;
 		if (chr <= 'M')
-			return (*str-'A') * 60;
+			return (chr - 'A') * 60;
 		if (chr < 'Z')
-			return ('M'-*str) * 60;
+			return ('M' - chr) * 60;
 		return 0;
 	}
 
@@ -67,7 +72,7 @@ static int parse_timezone(const unsigned char *str, size_t len)
 
 	if (len == 3) {
 		/* GMT | [ECMP][DS]T */
-		if (str[2] != 'T')
+		if (i_toupper(str[2]) != 'T')
 			return 0;
 
 		switch (i_toupper(*str)) {
@@ -123,7 +128,7 @@ message_date_parser_tokens(struct message_date_parser_context *ctx,
 	/* [weekday_name "," ] dd month_name [yy]yy hh:mi[:ss] timezone */
 	i_zero(&tm);
 
-        rfc822_skip_lwsp(&ctx->parser);
+	rfc822_skip_lwsp(&ctx->parser);
 
 	/* skip the optional weekday */
 	if (next_token(ctx, &value, &len) <= 0)
@@ -234,10 +239,15 @@ message_date_parser_tokens(struct message_date_parser_context *ctx,
 
 	tm.tm_isdst = -1;
 	*timestamp_r = utc_mktime(&tm);
-	if (*timestamp_r == (time_t)-1)
+	if (*timestamp_r == (time_t)-1 &&
+	    !(tm.tm_year == 69 && tm.tm_mon == 11 && tm.tm_mday == 31 &&
+	      tm.tm_hour == 23 && tm.tm_min == 59 &&
+	      (tm.tm_sec == 59 || tm.tm_sec == 60)))
 		return FALSE;
 
-	*timestamp_r -= *timezone_offset_r * 60;
+	if (time_sub_secs(*timestamp_r, (int64_t)*timezone_offset_r * 60,
+			  timestamp_r) < 0)
+		return FALSE;
 
 	return TRUE;
 }
@@ -260,26 +270,67 @@ bool message_date_parse(const unsigned char *data, size_t size,
 	return success;
 }
 
+static bool message_tm_in_range(const struct tm *tm)
+{
+	return tm->tm_year >= -1900 && tm->tm_year <= 9999 - 1900 &&
+	       tm->tm_mon >= 0 && tm->tm_mon < 12 &&
+	       tm->tm_wday >= 0 && tm->tm_wday < 7 &&
+	       tm->tm_mday >= 1 && tm->tm_mday <= 31 &&
+	       tm->tm_hour >= 0 && tm->tm_hour <= 23 &&
+	       tm->tm_min >= 0 && tm->tm_min <= 59 &&
+	       tm->tm_sec >= 0 && tm->tm_sec <= 60;
+}
+
+static void message_saturate_tm(struct tm *tm_r, bool high)
+{
+	i_zero(tm_r);
+	if (high) {
+		/* Fri, 31 Dec 9999 23:59:59 */
+		tm_r->tm_wday = 5;
+		tm_r->tm_mday = 31;
+		tm_r->tm_mon = 11;
+		tm_r->tm_year = 9999 - 1900;
+		tm_r->tm_hour = 23;
+		tm_r->tm_min = 59;
+		tm_r->tm_sec = 59;
+	} else {
+		/* Sat, 01 Jan 0000 00:00:00 */
+		tm_r->tm_wday = 6;
+		tm_r->tm_mday = 1;
+		tm_r->tm_mon = 0;
+		tm_r->tm_year = -1900;
+	}
+}
+
 const char *message_date_create(time_t timestamp)
 {
-	struct tm *tm;
+	struct tm tm;
 	int offset;
+	unsigned int abs_offset;
 	bool negative;
 
-	tm = localtime(&timestamp);
-	offset = utc_offset(tm, timestamp);
-	if (offset >= 0)
-		negative = FALSE;
-	else {
-		negative = TRUE;
-		offset = -offset;
+	if (localtime_r(&timestamp, &tm) == NULL || !message_tm_in_range(&tm)) {
+		message_saturate_tm(&tm, timestamp >= 0);
+		offset = 0;
+	} else {
+		offset = utc_offset(&tm, timestamp);
 	}
+	if (offset >= 0) {
+		negative = FALSE;
+		abs_offset = (unsigned int)offset;
+	} else {
+		negative = TRUE;
+		abs_offset = 0U - (unsigned int)offset;
+	}
+	if (abs_offset > MESSAGE_DATE_MAX_TZ_OFFSET)
+		abs_offset = MESSAGE_DATE_MAX_TZ_OFFSET;
 
-	return t_strdup_printf("%s, %02d %s %04d %02d:%02d:%02d %c%02d%02d",
-			       weekday_names[tm->tm_wday],
-			       tm->tm_mday,
-			       month_names[tm->tm_mon],
-			       tm->tm_year+1900,
-			       tm->tm_hour, tm->tm_min, tm->tm_sec,
-			       negative ? '-' : '+', offset / 60, offset % 60);
+	return t_strdup_printf("%s, %02d %s %04d %02d:%02d:%02d %c%02u%02u",
+			       weekday_names[tm.tm_wday],
+			       tm.tm_mday,
+			       month_names[tm.tm_mon],
+			       tm.tm_year + 1900,
+			       tm.tm_hour, tm.tm_min, tm.tm_sec,
+			       negative ? '-' : '+',
+			       abs_offset / 60, abs_offset % 60);
 }

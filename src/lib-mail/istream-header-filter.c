@@ -680,21 +680,29 @@ i_stream_header_filter_stat(struct istream_private *stream, bool exact)
 	} else if (mstream->last_lf_added) {
 		/* yes, we have added LF */
 		stream->statbuf.st_size += mstream->crlf ? 2 : 1;
-	} else if (mstream->last_lf_offset != UOFF_T_MAX) {
-		/* no, we didn't need to add LF */
+	} else if (mstream->last_lf_offset != UOFF_T_MAX || st->st_size == 0) {
+		/* no, we didn't need to add LF (or parent stream is empty,
+		   where handle_end_body_with_lf() adds nothing) */
 	} else {
-		/* check if we need to add LF */
-		i_stream_seek(stream->parent, st->st_size - 1);
-		(void)i_stream_read_memarea(stream->parent);
+		/* check whether the last byte of the parent stream is LF
+		   without mutating hdr_buf or last_lf_added state */
+		const unsigned char *data;
+		size_t size;
+
+		i_stream_seek(stream->parent, (uoff_t)st->st_size - 1);
+		while (i_stream_read_memarea(stream->parent) > 0)
+			;
 		if (stream->parent->stream_errno != 0) {
 			stream->istream.stream_errno =
 				stream->parent->stream_errno;
 			return -1;
 		}
-		i_assert(stream->parent->eof);
-		ssize_t ret = handle_end_body_with_lf(mstream, -1);
-		if (ret > 0)
-			stream->statbuf.st_size += ret;
+		data = i_stream_get_data(stream->parent, &size);
+		if (size == 0 || data[size - 1] != '\n')
+			stream->statbuf.st_size += mstream->crlf ? 2 : 1;
+		else
+			mstream->last_lf_offset =
+				stream->parent->v_offset + size - 1;
 	}
 
 	stream->statbuf.st_size -=

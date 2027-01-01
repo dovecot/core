@@ -164,6 +164,50 @@ static void test_mbox_from_parse_line_break_in_date(void)
 	test_end();
 }
 
+static void test_mbox_from_parse_timezones(void)
+{
+	static const struct {
+		const char *input;
+		time_t time;
+		int tz_offset;
+		const char *sender;
+	} tests[] = {
+		/* Non-zero timezone minutes after year (+0530 and -0345) */
+		{ "user@domain Thu Nov 29 23:33:09 1973 +0530",
+		  123444189, 5*60 + 30, "user@domain" },
+		{ "user@domain Thu Nov 29 23:33:09 1973 -0345",
+		  123477489, -(3*60 + 45), "user@domain" },
+		/* Numeric timezone before year (previously dead code) */
+		{ "user@domain Thu Nov 29 23:33:09 +0200 1973",
+		  123456789, 2*60, "user@domain" },
+		{ "user@domain Thu Nov 29 23:33:09 +0530 1973",
+		  123444189, 5*60 + 30, "user@domain" },
+		{ "user@domain Thu Nov 29 23:33:09 -0345 1973",
+		  123477489, -(3*60 + 45), "user@domain" },
+		/* Epoch -1 directly in UTC */
+		{ "user Wed Dec 31 23:59:59 1969 +0000",
+		  -1, 0, "user" },
+		{ "user Wed Dec 31 23:59:60 1969 +0000",
+		  -1, 0, "user" },
+	};
+	char *sender;
+	time_t t;
+	int tz;
+
+	test_begin("mbox_from_parse() timezones and epoch-1");
+	for (unsigned int i = 0; i < N_ELEMENTS(tests); i++) {
+		sender = NULL;
+		test_assert_cmp_idx(mbox_from_parse(
+			(const unsigned char *)tests[i].input,
+			strlen(tests[i].input), &t, &tz, &sender), ==, 0, i);
+		test_assert_cmp_idx(t, ==, tests[i].time, i);
+		test_assert_cmp_idx(tz, ==, tests[i].tz_offset, i);
+		test_assert_strcmp_idx(sender, tests[i].sender, i);
+		i_free(sender);
+	}
+	test_end();
+}
+
 static void test_mbox_from_create(void)
 {
 	time_t t = 1234567890;
@@ -173,6 +217,19 @@ static void test_mbox_from_create(void)
 	tz = utc_offset(localtime(&t), t) * -60;
 	test_assert(strcmp(mbox_from_create("user", t+tz),
 			   "From user  Fri Feb 13 23:31:30 2009\n") == 0);
+#if TIME_T_MAX_BITS > 32
+	/* Extreme 64-bit timestamps where localtime_r() fails (returns NULL)
+	   must not dereference NULL, and years outside [0000, 9999] must
+	   saturate cleanly instead of emitting non-digit characters. */
+	test_assert_strcmp(mbox_from_create("user", (time_t)INT64_MAX),
+			   "From user  Fri Dec 31 23:59:59 9999\n");
+	test_assert_strcmp(mbox_from_create("user", (time_t)INT64_MIN),
+			   "From user  Sat Jan 01 00:00:00 0000\n");
+	test_assert_strcmp(mbox_from_create("user", (time_t)(253402300800LL + 2*86400)),
+			   "From user  Fri Dec 31 23:59:59 9999\n");
+	test_assert_strcmp(mbox_from_create("user", (time_t)(-62167219201LL - 2*86400)),
+			   "From user  Sat Jan 01 00:00:00 0000\n");
+#endif
 	test_end();
 }
 
@@ -183,6 +240,7 @@ int main(void)
 		test_mbox_from_parse_no_overread,
 		test_mbox_from_parse_quoted_backslash,
 		test_mbox_from_parse_line_break_in_date,
+		test_mbox_from_parse_timezones,
 		test_mbox_from_create,
 		NULL
 	};

@@ -3,6 +3,7 @@
 #include "lib.h"
 #include "ioloop.h"
 #include "str.h"
+#include "time-util.h"
 #include "utc-mktime.h"
 #include "utc-offset.h"
 #include "mbox-from.h"
@@ -49,6 +50,14 @@ static int mbox_parse_year(const unsigned char *msg, struct tm *tm)
 	tm->tm_year = (msg[0]-'0') * 1000 + (msg[1]-'0') * 100 +
 		(msg[2]-'0') * 10 + (msg[3]-'0') - 1900;
 	return 0;
+}
+
+static int mbox_parse_numeric_tz(const unsigned char *msg)
+{
+	int timezone_secs =
+		((msg[1]-'0') * 10 + (msg[2]-'0')) * 60 * 60 +
+		((msg[3]-'0') * 10 + (msg[4]-'0')) * 60;
+	return msg[0] == '-' ? -timezone_secs : timezone_secs;
 }
 
 int mbox_from_parse(const unsigned char *msg, size_t size,
@@ -205,12 +214,20 @@ int mbox_from_parse(const unsigned char *msg, size_t size,
 		msg++;
 	}
 
-	/* optional named timezone */
+	/* optional numeric or named timezone before year */
 	if (alt_stamp)
 		;
-	else if (msg + 4 <= msg_end &&
-		 (!i_isdigit(msg[0]) || !i_isdigit(msg[1]) ||
-		  !i_isdigit(msg[2]) || !i_isdigit(msg[3]))) {
+	else if (msg + 6 <= msg_end &&
+		 (msg[0] == '-' || msg[0] == '+') &&
+		 i_isdigit(msg[1]) && i_isdigit(msg[2]) &&
+		 i_isdigit(msg[3]) && i_isdigit(msg[4]) && msg[5] == ' ') {
+		/* numeric timezone, use it */
+		seen_timezone = TRUE;
+		timezone_secs = mbox_parse_numeric_tz(msg);
+		msg += 6;
+	} else if (msg + 4 <= msg_end &&
+		   (!i_isdigit(msg[0]) || !i_isdigit(msg[1]) ||
+		    !i_isdigit(msg[2]) || !i_isdigit(msg[3]))) {
 		/* skip to next space */
 		while (msg < msg_end && *msg != ' ') {
 			if (*msg == '\r' || *msg == '\n')
@@ -220,16 +237,6 @@ int mbox_from_parse(const unsigned char *msg, size_t size,
 		if (msg+5 > msg_end)
 			return -1;
 		msg++;
-	} else if (msg + 6 <= msg_end &&
-		   (msg[0] == '-' || msg[0] == '+') &&
-		   i_isdigit(msg[1]) && i_isdigit(msg[2]) &&
-		   i_isdigit(msg[3]) && i_isdigit(msg[4]) && msg[5] == ' ') {
-		/* numeric timezone, use it */
-                seen_timezone = TRUE;
-		timezone_secs = (msg[1]-'0') * 10*60*60 + (msg[2]-'0') * 60*60 +
-			(msg[3]-'0') * 10 + (msg[4]-'0');
-		if (msg[0] == '-') timezone_secs = -timezone_secs;
-		msg += 6;
 	}
 
 	if (!alt_stamp) {
@@ -245,33 +252,84 @@ int mbox_from_parse(const unsigned char *msg, size_t size,
 	    i_isdigit(msg[2]) && i_isdigit(msg[3]) &&
 	    i_isdigit(msg[4]) && i_isdigit(msg[5])) {
 		seen_timezone = TRUE;
-		timezone_secs = (msg[2]-'0') * 10*60*60 + (msg[3]-'0') * 60*60 +
-			(msg[4]-'0') * 10 + (msg[5]-'0');
-		if (msg[1] == '-') timezone_secs = -timezone_secs;
+		timezone_secs = mbox_parse_numeric_tz(msg + 1);
 	}
 
 	if (seen_timezone) {
 		t = utc_mktime(&tm);
-		if (t == (time_t)-1)
+		if (t == (time_t)-1 &&
+		    !(tm.tm_year == 69 && tm.tm_mon == 11 && tm.tm_mday == 31 &&
+		      tm.tm_hour == 23 && tm.tm_min == 59 &&
+		      (tm.tm_sec == 59 || tm.tm_sec == 60)))
 			return -1;
 
-		t -= timezone_secs;
+		if (time_sub_secs(t, timezone_secs, &t) < 0)
+			return -1;
 		*time_r = t;
-		*tz_offset_r = timezone_secs/60;
+		*tz_offset_r = timezone_secs / 60;
 	} else {
 		/* assume local timezone */
-		*time_r = mktime(&tm);
-		*tz_offset_r = utc_offset(localtime(time_r), *time_r);
+		struct tm local_tm;
+		struct tm orig_tm = tm;
+
+		t = mktime(&tm);
+		if (t == (time_t)-1) {
+			if (localtime_r(&t, &local_tm) == NULL ||
+			    local_tm.tm_year != orig_tm.tm_year ||
+			    local_tm.tm_mon != orig_tm.tm_mon ||
+			    local_tm.tm_mday != orig_tm.tm_mday ||
+			    local_tm.tm_hour != orig_tm.tm_hour ||
+			    local_tm.tm_min != orig_tm.tm_min ||
+			    (local_tm.tm_sec != orig_tm.tm_sec &&
+			     !(orig_tm.tm_sec == 60 && local_tm.tm_sec == 59)))
+				return -1;
+		} else if (localtime_r(&t, &local_tm) == NULL) {
+			return -1;
+		}
+		*time_r = t;
+		*tz_offset_r = utc_offset(&local_tm, t);
 	}
 
 	*sender_r = i_strdup_until(msg_start, sender_end);
 	return 0;
 }
 
+static bool mbox_tm_in_range(const struct tm *tm)
+{
+	return tm->tm_year >= -1900 && tm->tm_year <= 9999 - 1900 &&
+	       tm->tm_mon >= 0 && tm->tm_mon < 12 &&
+	       tm->tm_wday >= 0 && tm->tm_wday < 7 &&
+	       tm->tm_mday >= 1 && tm->tm_mday <= 31 &&
+	       tm->tm_hour >= 0 && tm->tm_hour <= 23 &&
+	       tm->tm_min >= 0 && tm->tm_min <= 59 &&
+	       tm->tm_sec >= 0 && tm->tm_sec <= 60;
+}
+
+static void mbox_saturate_tm(struct tm *tm_r, bool high)
+{
+	i_zero(tm_r);
+	if (high) {
+		/* Fri Dec 31 23:59:59 9999 */
+		tm_r->tm_wday = 5;
+		tm_r->tm_mday = 31;
+		tm_r->tm_mon = 11;
+		tm_r->tm_year = 9999 - 1900;
+		tm_r->tm_hour = 23;
+		tm_r->tm_min = 59;
+		tm_r->tm_sec = 59;
+	} else {
+		/* Sat Jan 01 00:00:00 0000 */
+		tm_r->tm_wday = 6;
+		tm_r->tm_mday = 1;
+		tm_r->tm_mon = 0;
+		tm_r->tm_year = -1900;
+	}
+}
+
 const char *mbox_from_create(const char *sender, time_t timestamp)
 {
 	string_t *str;
-	struct tm *tm;
+	struct tm tm;
 	int year;
 
 	str = t_str_new(256);
@@ -281,38 +339,39 @@ const char *mbox_from_create(const char *sender, time_t timestamp)
 
 	/* we could use simply asctime(), but i18n etc. may break it.
 	   Example: "Thu Nov 29 22:33:52 2001" */
-	tm = localtime(&timestamp);
+	if (localtime_r(&timestamp, &tm) == NULL || !mbox_tm_in_range(&tm))
+		mbox_saturate_tm(&tm, timestamp >= 0);
 
 	/* week day */
-	str_append(str, weekdays[tm->tm_wday]);
+	str_append(str, weekdays[tm.tm_wday]);
 	str_append_c(str, ' ');
 
 	/* month */
-	str_append(str, months[tm->tm_mon]);
+	str_append(str, months[tm.tm_mon]);
 	str_append_c(str, ' ');
 
 	/* day */
-	str_append_c(str, (tm->tm_mday / 10) + '0');
-	str_append_c(str, (tm->tm_mday % 10) + '0');
+	str_append_c(str, (tm.tm_mday / 10) + '0');
+	str_append_c(str, (tm.tm_mday % 10) + '0');
 	str_append_c(str, ' ');
 
 	/* hour */
-	str_append_c(str, (tm->tm_hour / 10) + '0');
-	str_append_c(str, (tm->tm_hour % 10) + '0');
+	str_append_c(str, (tm.tm_hour / 10) + '0');
+	str_append_c(str, (tm.tm_hour % 10) + '0');
 	str_append_c(str, ':');
 
 	/* minute */
-	str_append_c(str, (tm->tm_min / 10) + '0');
-	str_append_c(str, (tm->tm_min % 10) + '0');
+	str_append_c(str, (tm.tm_min / 10) + '0');
+	str_append_c(str, (tm.tm_min % 10) + '0');
 	str_append_c(str, ':');
 
 	/* second */
-	str_append_c(str, (tm->tm_sec / 10) + '0');
-	str_append_c(str, (tm->tm_sec % 10) + '0');
+	str_append_c(str, (tm.tm_sec / 10) + '0');
+	str_append_c(str, (tm.tm_sec % 10) + '0');
 	str_append_c(str, ' ');
 
 	/* year */
-	year = tm->tm_year + 1900;
+	year = tm.tm_year + 1900;
 	str_append_c(str, (year / 1000) + '0');
 	str_append_c(str, ((year / 100) % 10) + '0');
 	str_append_c(str, ((year / 10) % 10) + '0');

@@ -840,6 +840,127 @@ static void test_istream_seek_in_header_nonseekable_buffered(void)
 	test_end();
 }
 
+static void test_istream_end_body_with_lf_stat(void)
+{
+	const struct stat *st;
+	struct istream *parent, *filter;
+	const unsigned char *data;
+	string_t *output = t_str_new(2064);
+	size_t size;
+	int fd;
+
+	test_begin("i_stream_create_header_filter: end_body_with_lf stat()");
+
+	/* 1. Empty 0-byte fd parent must not underflow st_size - 1 to UOFF_T_MAX
+	   and must match the byte count actually returned by read(). */
+	for (unsigned int crlf = 0; crlf < 2; crlf++) {
+		enum header_filter_flags flags =
+			HEADER_FILTER_EXCLUDE | HEADER_FILTER_END_BODY_WITH_LF |
+			(crlf == 0 ? HEADER_FILTER_NO_CR : 0);
+		fd = test_create_temp_fd();
+		parent = i_stream_create_fd_autoclose(&fd, 1024);
+		filter = i_stream_create_header_filter(
+			parent, flags, NULL, 0,
+			*null_header_filter_callback, NULL);
+		test_assert_cmp_idx(i_stream_stat(filter, TRUE, &st), ==, 0, crlf);
+		test_assert_cmp_idx(st->st_size, ==, 0, crlf);
+		str_truncate(output, 0);
+		while (i_stream_read_more(filter, &data, &size) > 0) {
+			str_append_data(output, data, size);
+			i_stream_skip(filter, size);
+		}
+		test_assert_cmp_idx(filter->stream_errno, ==, 0, crlf);
+		test_assert_strcmp_idx(str_c(output), "", crlf);
+		i_stream_unref(&filter);
+		i_stream_unref(&parent);
+
+		fd = test_create_temp_fd();
+		parent = i_stream_create_fd_autoclose(&fd, 1024);
+		filter = i_stream_create_header_filter(
+			parent, flags | HEADER_FILTER_ADD_MISSING_EOH, NULL, 0,
+			*null_header_filter_callback, NULL);
+		test_assert_cmp_idx(i_stream_stat(filter, TRUE, &st), ==, 0, crlf);
+		test_assert_cmp_idx(st->st_size, ==, crlf == 0 ? 1 : 2, crlf);
+		str_truncate(output, 0);
+		while (i_stream_read_more(filter, &data, &size) > 0) {
+			str_append_data(output, data, size);
+			i_stream_skip(filter, size);
+		}
+		test_assert_cmp_idx(filter->stream_errno, ==, 0, crlf);
+		test_assert_strcmp_idx(str_c(output),
+				       crlf == 0 ? "\n" : "\r\n", crlf);
+		i_stream_unref(&filter);
+		i_stream_unref(&parent);
+	}
+
+	/* 2. File larger than buffer size must read to EOF when probing last byte
+	   instead of panicking in i_assert(stream->parent->eof) */
+	for (unsigned int has_lf = 0; has_lf < 2; has_lf++) {
+		char buf[2048];
+		memset(buf, 'a', sizeof(buf));
+		memcpy(buf, "From: a\n\n", 9);
+		if (has_lf != 0)
+			buf[sizeof(buf) - 1] = '\n';
+
+		fd = test_create_temp_fd();
+		test_assert(write(fd, buf, sizeof(buf)) == (ssize_t)sizeof(buf));
+		test_assert(lseek(fd, 0, SEEK_SET) == 0);
+		parent = i_stream_create_fd_autoclose(&fd, 1024);
+		filter = i_stream_create_header_filter(
+			parent,
+			HEADER_FILTER_EXCLUDE | HEADER_FILTER_NO_CR |
+			HEADER_FILTER_END_BODY_WITH_LF,
+			NULL, 0, *null_header_filter_callback, NULL);
+		test_assert_cmp_idx(i_stream_stat(filter, TRUE, &st), ==, 0, has_lf);
+		test_assert_cmp_idx(st->st_size, ==,
+			(off_t)(sizeof(buf) + (has_lf == 0 ? 1 : 0)), has_lf);
+		str_truncate(output, 0);
+		while (i_stream_read_more(filter, &data, &size) > 0) {
+			str_append_data(output, data, size);
+			i_stream_skip(filter, size);
+		}
+		test_assert_cmp_idx(filter->stream_errno, ==, 0, has_lf);
+		test_assert_cmp_idx(str_len(output), ==, (size_t)st->st_size, has_lf);
+		test_assert_idx(memcmp(str_data(output), buf, sizeof(buf)) == 0, has_lf);
+		if (has_lf == 0)
+			test_assert(str_data(output)[sizeof(buf)] == '\n');
+		i_stream_unref(&filter);
+		i_stream_unref(&parent);
+	}
+
+	/* 3. Calling stat(exact=TRUE) right after consuming headers must not
+	   leave last_lf_added set and drop the body */
+	{
+		static const char msg[] = "From: a\n\nhello";
+		parent = i_stream_create_from_data(msg, sizeof(msg) - 1);
+		filter = i_stream_create_header_filter(
+			parent,
+			HEADER_FILTER_EXCLUDE | HEADER_FILTER_NO_CR |
+			HEADER_FILTER_END_BODY_WITH_LF,
+			NULL, 0, *null_header_filter_callback, NULL);
+		/* Consume the entire header ("From: a\n\n" = 9 bytes) */
+		while (filter->v_offset < 9 &&
+		       i_stream_read_more(filter, &data, &size) > 0) {
+			size_t take = I_MIN(size, (size_t)(9 - filter->v_offset));
+			i_stream_skip(filter, take);
+		}
+		test_assert_cmp(filter->v_offset, ==, 9);
+		test_assert_cmp(i_stream_stat(filter, TRUE, &st), ==, 0);
+		test_assert_cmp(st->st_size, ==, 15);
+		str_truncate(output, 0);
+		while (i_stream_read_more(filter, &data, &size) > 0) {
+			str_append_data(output, data, size);
+			i_stream_skip(filter, size);
+		}
+		test_assert_cmp(filter->stream_errno, ==, 0);
+		test_assert_strcmp(str_c(output), "hello\n");
+		i_stream_unref(&filter);
+		i_stream_unref(&parent);
+	}
+
+	test_end();
+}
+
 int main(void)
 {
 	static void (*const test_functions[])(void) = {
@@ -852,6 +973,7 @@ int main(void)
 		test_istream_add_missing_eoh_and_edit,
 		test_istream_no_cr_idempotent,
 		test_istream_end_body_with_lf,
+		test_istream_end_body_with_lf_stat,
 		test_istream_hide_body,
 		test_istream_strip_eoh,
 		test_istream_missing_eoh_callback,

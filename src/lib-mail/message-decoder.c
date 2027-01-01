@@ -34,6 +34,7 @@ struct message_decoder_context {
 	enum message_cte message_cte;
 
 	bool binary_input:1;
+	bool charset_initialized:1;
 };
 
 static void
@@ -51,6 +52,7 @@ message_decoder_init(normalizer_func_t *normalizer,
 	ctx->normalizer = normalizer;
 	ctx->buf = buffer_create_dynamic(default_pool, 8192);
 	ctx->buf2 = buffer_create_dynamic(default_pool, 8192);
+	ctx->message_cte = MESSAGE_CTE_78BIT;
 	base64_decode_init(&ctx->base64_decoder, &base64_scheme, 0);
 	return ctx;
 }
@@ -59,6 +61,8 @@ void message_decoder_deinit(struct message_decoder_context **_ctx)
 {
 	struct message_decoder_context *ctx = *_ctx;
 
+	if (ctx == NULL)
+		return;
 	*_ctx = NULL;
 
 	if (ctx->charset_trans != NULL)
@@ -81,7 +85,10 @@ void message_decoder_set_return_binary(struct message_decoder_context *ctx,
 		ctx->flags |= MESSAGE_DECODER_FLAG_RETURN_BINARY;
 	else
 		ctx->flags &= ENUM_NEGATE(MESSAGE_DECODER_FLAG_RETURN_BINARY);
-	message_decode_body_init_charset(ctx, ctx->prev_part);
+	if (ctx->prev_part != NULL)
+		message_decode_body_init_charset(ctx, ctx->prev_part);
+	else
+		ctx->charset_initialized = FALSE;
 }
 
 enum message_cte message_decoder_parse_cte(const struct message_header_line *hdr)
@@ -102,8 +109,10 @@ enum message_cte message_decoder_parse_cte(const struct message_header_line *hdr
 		/* RFC 2045 does not permit parameters for CTE,
 		   but in case someone uses them, we accept
 		   parameter separator ';' to be lenient. */
-		if (*parser.data != ';')
+		if (*parser.data != ';') {
+			rfc822_parser_deinit(&parser);
 			return MESSAGE_CTE_UNKNOWN;
+		}
 	}
 
 	message_cte = MESSAGE_CTE_UNKNOWN;
@@ -154,6 +163,7 @@ parse_content_type(struct message_decoder_context *ctx,
 	for (; *results != NULL; results += 2) {
 		if (strcasecmp(results[0], "charset") == 0) {
 			ctx->content_charset = i_strdup(results[1]);
+			ctx->charset_initialized = FALSE;
 			break;
 		}
 	}
@@ -231,7 +241,8 @@ static void translation_buf_decode(struct message_decoder_context *ctx,
 	data_wanted = sizeof(trans_buf) - ctx->translation_size;
 	if (data_wanted > *size)
 		data_wanted = *size;
-	memcpy(trans_buf + ctx->translation_size, *data, data_wanted);
+	if (data_wanted > 0)
+		memcpy(trans_buf + ctx->translation_size, *data, data_wanted);
 
 	orig_size = trans_size = ctx->translation_size + data_wanted;
 	enum charset_result result =
@@ -276,7 +287,7 @@ static void translation_buf_decode(struct message_decoder_context *ctx,
 		i_assert(result == CHARSET_RET_INCOMPLETE_INPUT);
 		/* This assert triggers if translation_buf is too small and
 		   we can't get forward with the translation. */
-		i_assert(orig_size < CHARSET_MAX_PENDING_BUF_SIZE);
+		i_assert(orig_size <= sizeof(ctx->translation_buf));
 		memcpy(ctx->translation_buf, trans_buf, orig_size);
 		ctx->translation_size = orig_size;
 		*data += *size;
@@ -296,10 +307,12 @@ static void
 message_decode_body_init_charset(struct message_decoder_context *ctx,
 				 struct message_part *part)
 {
+	ctx->charset_initialized = TRUE;
 	ctx->binary_input = ctx->content_charset == NULL &&
 		(ctx->flags & MESSAGE_DECODER_FLAG_RETURN_BINARY) != 0 &&
-		(part->flags & (MESSAGE_PART_FLAG_TEXT |
-				MESSAGE_PART_FLAG_MESSAGE_RFC822)) == 0;
+		(part == NULL ||
+		 (part->flags & (MESSAGE_PART_FLAG_TEXT |
+				 MESSAGE_PART_FLAG_MESSAGE_RFC822)) == 0);
 
 	if (ctx->binary_input)
 		return;
@@ -370,9 +383,15 @@ static bool message_decode_body(struct message_decoder_context *ctx,
 		break;
 	}
 
+	if (!ctx->charset_initialized)
+		message_decode_body_init_charset(ctx, input->part);
+
 	if (ctx->binary_input) {
 		output->data = data;
 		output->size = size;
+	} else if (size == 0) {
+		output->data = uchar_empty_ptr;
+		output->size = 0;
 	} else {
 		buffer_set_used_size(ctx->buf2, 0);
 		if (ctx->translation_size != 0)
@@ -438,4 +457,7 @@ void message_decoder_decode_reset(struct message_decoder_context *ctx)
 	i_free_and_null(ctx->content_type);
 	i_free_and_null(ctx->content_charset);
 	ctx->message_cte = MESSAGE_CTE_78BIT;
+	ctx->binary_input = FALSE;
+	ctx->charset_initialized = FALSE;
+	ctx->translation_size = 0;
 }

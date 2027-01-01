@@ -21,6 +21,7 @@ static bool verify_q(const char *str, unsigned int i, bool starts_with_a)
 			return FALSE;
 		i += 10;
 
+		unsigned int word_start = i;
 		if (starts_with_a) {
 			if (str[i] != 'a')
 				return FALSE;
@@ -33,6 +34,9 @@ static bool verify_q(const char *str, unsigned int i, bool starts_with_a)
 			i += 6;
 			char_count++;
 		}
+		/* Never allow an empty encoded-word */
+		if (i == word_start)
+			return FALSE;
 		i += 2;
 		if (i - line_start > 76)
 			return FALSE;
@@ -97,6 +101,9 @@ static bool verify_b(const char *str, unsigned int i, bool starts_with_a)
 			if (str[i] == '\0')
 				return FALSE;
 		}
+		/* Never allow an empty encoded-word */
+		if (i == start)
+			return FALSE;
 		buffer_set_used_size(&buf, 0);
 		if (base64_decode(str+start, i-start, &buf) < 0)
 			return FALSE;
@@ -279,6 +286,57 @@ static void test_message_header_encode_data(void)
 	str_truncate(str, 0);
 	message_header_encode_data(nuls, sizeof(nuls), str);
 	test_assert_strcmp(str_c(str), "=?utf-8?b?AAAAAAAAAAAAAA==?=");
+
+	/* DEL (0x7f) control character must be encoded */
+	str_truncate(str, 0);
+	message_header_encode("foo\x7f""bar", str);
+	test_assert_strcmp(str_c(str), "=?utf-8?q?foo=7Fbar?=");
+
+	/* Multiline first_line_len must measure from the preceding LF, not
+	   the start of the buffer */
+	str_truncate(str, 0);
+	message_header_encode(
+		"1234567890123456789012345678901234567890"
+		"123456789012345678901234567890\n a\xc3\xa4", str);
+	test_assert_strcmp(str_c(str),
+		"1234567890123456789012345678901234567890"
+		"123456789012345678901234567890\n =?utf-8?b?YcOk?=");
+
+	/* Tight first_line_len with multi-byte UTF-8 must fold cleanly
+	   without emitting empty encoded-words */
+	for (size_t flen = 50; flen <= 65; flen++) {
+		str_truncate(str, 0);
+		message_header_encode_q((const unsigned char *)"\xc3\xa4", 2,
+					str, flen);
+		test_assert_idx(strstr(str_c(str), "=?utf-8?q?""?=") == NULL, flen);
+
+		str_truncate(str, 0);
+		message_header_encode_q((const unsigned char *)"\xf0\x9f\x98\x80", 4,
+					str, flen);
+		test_assert_idx(strstr(str_c(str), "=?utf-8?q?""?=") == NULL, flen);
+
+		str_truncate(str, 0);
+		message_header_encode_b((const unsigned char *)"\xf0\x9f\x98\x80", 4,
+					str, flen);
+		test_assert_idx(strstr(str_c(str), "=?utf-8?b?""?=") == NULL, flen);
+	}
+	test_end();
+}
+
+static void test_message_header_encode_many_lines(void)
+{
+	/* Previously recursed once per LF and overflowed the C stack */
+	const size_t n = 200000;
+	unsigned char *buf = i_malloc(n);
+	string_t *out = str_new(default_pool, 64);
+
+	test_begin("message header encode many lines");
+	memset(buf, '\n', n);
+	message_header_encode_data(buf, n, out);
+	/* Each internal LF gets a TAB; the final LF is dropped */
+	test_assert_cmp(str_len(out), ==, (n - 1) * 2);
+	str_free(&out);
+	i_free(buf);
 	test_end();
 }
 
@@ -289,6 +347,7 @@ int main(void)
 		test_message_header_encode_b,
 		test_message_header_encode,
 		test_message_header_encode_data,
+		test_message_header_encode_many_lines,
 		NULL
 	};
 	return test_run(test_functions);
