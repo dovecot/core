@@ -276,6 +276,13 @@ const char *ssl_iostream_get_cipher(struct ssl_iostream *ssl_io,
    This returns values like 'DH', 'ECDH' etc..
 */
 const char *ssl_iostream_get_pfs(struct ssl_iostream *ssl_io);
+/* Returns the group negotiated for the key exchange. Returns NULL if handshake
+   has not been performed, no group was used, or OpenSSL version is earlier
+   than 3.2.
+
+   This returns values like 'x25519', 'secp256r1', 'X25519MLKEM768'
+*/
+const char *ssl_iostream_get_group(struct ssl_iostream *ssl_io);
 /* Returns currently used SSL protocol name. Returns NULL if handshake
    has not yet been made.
 

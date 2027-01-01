@@ -427,6 +427,11 @@ const char *ssl_iostream_get_pfs(struct ssl_iostream *ssl_io)
 	return ssl_vfuncs->get_pfs(ssl_io);
 }
 
+const char *ssl_iostream_get_group(struct ssl_iostream *ssl_io)
+{
+	return ssl_vfuncs->get_group(ssl_io);
+}
+
 const char *ssl_iostream_get_protocol_name(struct ssl_iostream *ssl_io)
 {
 	return ssl_vfuncs->get_protocol_name(ssl_io);
