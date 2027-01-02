@@ -316,6 +316,7 @@ static void maildir_uidlist_reset(struct maildir_uidlist *uidlist)
 
 	hash_table_clear(uidlist->files, FALSE);
 	array_clear(&uidlist->records);
+	pool_unref(&uidlist->record_pool);
 }
 
 void maildir_uidlist_deinit(struct maildir_uidlist **_uidlist)
