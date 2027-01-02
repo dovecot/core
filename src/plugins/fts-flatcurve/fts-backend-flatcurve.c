@@ -707,7 +707,6 @@ fts_backend_flatcurve_lookup(struct fts_backend *_backend, struct mailbox *box,
 			array_append_array(&result->maybe_uids,
 					   &br->maybe_uids);
 		array_append_array(&result->scores, &br->scores);
-		result->scores_sorted = TRUE;
 	}
 	pool_unref(&multi_result.pool);
 
