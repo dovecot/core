@@ -286,14 +286,15 @@ static int dbox_save_assign_uids(struct sdbox_save_context *ctx,
 	return 0;
 }
 
-static void dbox_save_unref_files(struct sdbox_save_context *ctx)
+static void
+dbox_save_unref_files(struct sdbox_save_context *ctx, bool unlink_files)
 {
 	struct dbox_file **files;
 	unsigned int i, count;
 
 	files = array_get_modifiable(&ctx->files, &count);
 	for (i = 0; i < count; i++) {
-		if (ctx->ctx.failed) {
+		if (unlink_files) {
 			struct sdbox_file *sfile =
 				(struct sdbox_file *)files[i];
 
@@ -357,6 +358,7 @@ void sdbox_transaction_save_commit_post(struct mail_save_context *_ctx,
 {
 	struct sdbox_save_context *ctx = SDBOX_SAVECTX(_ctx);
 	struct mail_storage *storage = _ctx->transaction->box->storage;
+	bool sync_failed;
 
 	_ctx->transaction = NULL; /* transaction is already freed */
 
@@ -368,8 +370,7 @@ void sdbox_transaction_save_commit_post(struct mail_save_context *_ctx,
 	mail_index_sync_set_commit_result(ctx->sync_ctx->index_sync_ctx,
 					  result);
 
-	if (sdbox_sync_finish(&ctx->sync_ctx, TRUE) < 0)
-		ctx->ctx.failed = TRUE;
+	sync_failed = sdbox_sync_finish(&ctx->sync_ctx, TRUE) < 0;
 
 	if (storage->set->parsed_fsync_mode != FSYNC_MODE_NEVER) {
 		const char *box_path = mailbox_get_path(&ctx->mbox->box);
@@ -380,7 +381,10 @@ void sdbox_transaction_save_commit_post(struct mail_save_context *_ctx,
 		}
 	}
 	i_assert(ctx->ctx.finished);
-	dbox_save_unref_files(ctx);
+	/* Don't use ctx.failed here. It only tells whether the last save failed
+	   or was cancelled. Its file is already gone, and the files of the
+	   other saves were just committed. */
+	dbox_save_unref_files(ctx, sync_failed);
 	i_free(ctx);
 }
 
@@ -388,10 +392,9 @@ void sdbox_transaction_save_rollback(struct mail_save_context *_ctx)
 {
 	struct sdbox_save_context *ctx = SDBOX_SAVECTX(_ctx);
 
-	ctx->ctx.failed = TRUE;
 	if (!ctx->ctx.finished)
 		sdbox_save_cancel(_ctx);
-	dbox_save_unref_files(ctx);
+	dbox_save_unref_files(ctx, TRUE);
 
 	if (ctx->sync_ctx != NULL)
 		(void)sdbox_sync_finish(&ctx->sync_ctx, FALSE);

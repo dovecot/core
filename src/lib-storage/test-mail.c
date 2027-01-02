@@ -1443,6 +1443,105 @@ static void test_mailbox_name_generate_guid_128(void)
 	test_end();
 }
 
+enum test_save_cancel {
+	TEST_SAVE_CANCEL_BEFORE_BEGIN,
+	TEST_SAVE_CANCEL_AFTER_BEGIN,
+	TEST_SAVE_CANCEL_COUNT
+};
+
+static void
+test_mail_save_cancel_trans(struct mailbox_transaction_context *trans,
+			    enum test_save_cancel cancel)
+{
+	const char *mail_input = "Subject: cancelled\n\nbody\n";
+	struct mail_save_context *save_ctx;
+	struct istream *input;
+
+	input = i_stream_create_from_data(mail_input, strlen(mail_input));
+	save_ctx = mailbox_save_alloc(trans);
+	if (cancel == TEST_SAVE_CANCEL_AFTER_BEGIN) {
+		test_assert(mailbox_save_begin(&save_ctx, input) == 0);
+		test_assert(mailbox_save_continue(save_ctx) == 0);
+	}
+	mailbox_save_cancel(&save_ctx);
+	i_stream_unref(&input);
+}
+
+static void
+test_mail_save_cancel_in_trans(struct mailbox *box, unsigned int cancel_idx,
+			       enum test_save_cancel cancel)
+{
+	struct mailbox_transaction_context *trans;
+	struct mailbox_status status;
+	struct istream *input;
+	struct mail *mail;
+	const char *subject;
+	unsigned int i;
+
+	/* save 3 mails and cancel one save before, between or after them */
+	trans = mailbox_transaction_begin(box,
+			MAILBOX_TRANSACTION_FLAG_EXTERNAL, __func__);
+	for (i = 0; i <= 3; i++) {
+		if (i == cancel_idx)
+			test_mail_save_cancel_trans(trans, cancel);
+		if (i == 3)
+			break;
+		const char *mail_input =
+			t_strdup_printf("Subject: %u\n\nbody\n", i);
+		input = i_stream_create_from_data(mail_input,
+						  strlen(mail_input));
+		test_assert_idx(test_mail_save_trans(trans, input) == 0, i);
+		i_stream_unref(&input);
+	}
+	test_assert(mailbox_transaction_commit(&trans) == 0);
+	test_assert(mailbox_sync(box, 0) == 0);
+
+	/* the 3 mails must be readable */
+	mailbox_get_open_status(box, STATUS_MESSAGES, &status);
+	test_assert_ucmp(status.messages, ==, 3);
+	trans = mailbox_transaction_begin(box, 0, __func__);
+	mail = mail_alloc(trans, 0, NULL);
+	for (i = 0; i < status.messages; i++) {
+		mail_set_seq(mail, i + 1);
+		test_assert_idx(mail_get_stream(mail, NULL, NULL, &input) == 0, i);
+		test_assert_idx(mail_get_first_header(mail, "Subject",
+						      &subject) == 1 &&
+				strcmp(subject, dec2str(i)) == 0, i);
+		mail_expunge(mail);
+	}
+	mail_free(&mail);
+	test_assert(mailbox_transaction_commit(&trans) == 0);
+	test_assert(mailbox_sync(box, 0) == 0);
+}
+
+static void test_mail_save_cancel(void)
+{
+	static const char *const drivers[] = { "sdbox", "maildir" };
+	struct test_mail_storage_ctx *ctx;
+	struct mailbox *box;
+
+	ctx = test_mail_storage_init();
+	for (unsigned int i = 0; i < N_ELEMENTS(drivers); i++) {
+		struct test_mail_storage_settings set = {
+			.driver = drivers[i],
+		};
+
+		test_begin(t_strdup_printf("mail save cancel in transaction (%s)",
+					   drivers[i]));
+		test_mail_storage_init_user(ctx, &set);
+		box = mailbox_alloc(ctx->user->namespaces->list, "INBOX", 0);
+		test_assert(mailbox_open(box) == 0);
+		for (unsigned int j = 0; j <= 3; j++) {
+			for (unsigned int k = 0; k < TEST_SAVE_CANCEL_COUNT; k++)
+				test_mail_save_cancel_in_trans(box, j, k);
+		}
+		mailbox_free(&box);
+		test_mail_storage_deinit_user(ctx);
+		test_end();
+	}
+	test_mail_storage_deinit(&ctx);
+}
+
 int main(int argc, char **argv)
 {
 	void (*const tests[])(void) = {
@@ -1468,6 +1567,7 @@ int main(int argc, char **argv)
 		test_mail_set_critical_different_mailboxes,
 		test_mail_get_last_internal_error,
 		test_mailbox_name_generate_guid_128,
+		test_mail_save_cancel,
 		NULL
 	};
 	int ret;
