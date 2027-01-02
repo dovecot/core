@@ -126,6 +126,7 @@ struct dsync_mailbox_importer {
 	bool cur_mail_skip:1;
 	bool local_expunged_guids_set:1;
 	bool new_uids_assigned:1;
+	bool remote_uids_reordered:1;
 	bool want_mail_requests:1;
 	bool master_brain:1;
 	bool revert_local_changes:1;
@@ -2012,6 +2013,7 @@ dsync_mailbox_import_assign_new_uids(struct dsync_mailbox_importer *importer)
 {
 	struct importer_new_mail *newmail;
 	uint32_t common_uid_next, new_uid;
+	bool remote_uids_kept = FALSE, remote_uids_changed = FALSE;
 
 	common_uid_next = I_MAX(importer->local_uid_next,
 				importer->remote_uid_next);
@@ -2039,6 +2041,13 @@ dsync_mailbox_import_assign_new_uids(struct dsync_mailbox_importer *importer)
 				newmail->final_uid, new_uid);
 		}
 
+		if (newmail->remote_uid == 0)
+			;
+		else if (newmail->remote_uid == new_uid)
+			remote_uids_kept = TRUE;
+		else
+			remote_uids_changed = TRUE;
+
 		newmail->final_uid = new_uid;
 		if (newmail->link != NULL && newmail->link != newmail) {
 			/* skip processing the linked mail */
@@ -2047,6 +2056,8 @@ dsync_mailbox_import_assign_new_uids(struct dsync_mailbox_importer *importer)
 	}
 	importer->last_common_uid = common_uid_next-1;
 	importer->new_uids_assigned = TRUE;
+	importer->remote_uids_reordered =
+		remote_uids_kept && remote_uids_changed;
 	/* Sort the newmails by their final_uid. This is used for tracking
 	   whether an intermediate commit is allowed. */
 	array_sort(&importer->newmails, importer_new_mail_final_uid_cmp);
@@ -2108,6 +2119,28 @@ dsync_mailbox_import_update_first_saved(struct dsync_mailbox_importer *importer)
 	}
 }
 
+static bool
+dsync_mailbox_import_can_commit_partially(struct dsync_mailbox_importer *importer)
+{
+	/* The next dsync treats the highest UID that matches on both sides as
+	   the last common UID, and every mail below it that exists only on one
+	   side as expunged. So the mails saved so far can be committed without
+	   the rest only if all the missing mails have larger UIDs than what
+	   we're committing.
+
+	   Note that if any existing UIDs have been changed, the new UID is
+	   usually greater than anything that is being saved so we can't do
+	   a partial commit. It's too much extra work to try to handle that
+	   situation. So here this never happens, because then
+	   array_count(wanted_uids) is always greater than first_unsaved_idx. */
+	if (importer->first_unsaved_idx != array_count(&importer->wanted_uids))
+		return FALSE;
+	/* If only some of the remote mails are getting a new UID, a missing
+	   mail can have a larger UID here, but still have a smaller UID in
+	   remote if the remote doesn't finish its own import. */
+	return !importer->remote_uids_reordered;
+}
+
 static void
 dsync_mailbox_import_saved_newmail(struct dsync_mailbox_importer *importer,
 				   struct importer_new_mail *newmail)
@@ -2117,16 +2150,8 @@ dsync_mailbox_import_saved_newmail(struct dsync_mailbox_importer *importer,
 
 	dsync_mailbox_import_update_first_saved(importer);
 	importer->saves_since_commit++;
-	/* we can commit only if all the upcoming mails will have UIDs that
-	   are larger than we're committing.
-
-	   Note that if any existing UIDs have been changed, the new UID is
-	   usually greater than anything that is being saved so we can't do
-	   an intermediate commit. It's too much extra work to try to handle
-	   that situation. So here this never happens, because then
-	   array_count(wanted_uids) is always greater than first_unsaved_idx. */
 	if (importer->saves_since_commit >= importer->commit_msgs_interval &&
-	    importer->first_unsaved_idx == array_count(&importer->wanted_uids)) {
+	    dsync_mailbox_import_can_commit_partially(importer)) {
 		if (dsync_mailbox_import_commit(importer, FALSE) < 0)
 			importer->failed = TRUE;
 		importer->saves_since_commit = 0;
@@ -2778,15 +2803,16 @@ int dsync_mailbox_import_mail(struct dsync_mailbox_importer *importer,
 }
 
 static int
-reassign_uids_in_seq_range(struct dsync_mailbox_importer *importer,
-			   const ARRAY_TYPE(seq_range) *unwanted_uids)
+reassign_uids_try(struct dsync_mailbox_importer *importer,
+		  const ARRAY_TYPE(seq_range) *unwanted_uids,
+		  ARRAY_TYPE(seq_range) *failed_uids)
 {
 	struct mailbox *box = importer->box;
-	const enum mailbox_transaction_flags trans_flags =
+	const enum mailbox_transaction_flags ext_trans_flags =
 		importer->transaction_flags |
 		MAILBOX_TRANSACTION_FLAG_EXTERNAL |
 		MAILBOX_TRANSACTION_FLAG_ASSIGN_UIDS;
-	struct mailbox_transaction_context *trans;
+	struct mailbox_transaction_context *trans, *ext_trans;
 	struct mail_search_args *search_args;
 	struct mail_search_arg *arg;
 	struct mail_search_context *search_ctx;
@@ -2810,18 +2836,24 @@ reassign_uids_in_seq_range(struct dsync_mailbox_importer *importer,
 		     array_count(unwanted_uids));
 	array_append_array(&arg->value.seqset, unwanted_uids);
 
-	trans = mailbox_transaction_begin(box, trans_flags, __func__);
+	/* the old mails must not be expunged in the external transaction,
+	   because then only the index records would be expunged. the mail
+	   files would be left behind. */
+	trans = mailbox_transaction_begin(box, importer->transaction_flags,
+					  __func__);
+	ext_trans = mailbox_transaction_begin(box, ext_trans_flags, __func__);
 	search_ctx = mailbox_search_init(trans, search_args, NULL, 0, NULL);
 	mail_search_args_unref(&search_args);
 
 	while (mailbox_search_next(search_ctx, &mail)) {
-		save_ctx = mailbox_save_alloc(trans);
+		save_ctx = mailbox_save_alloc(ext_trans);
 		mailbox_save_copy_flags(save_ctx, mail);
 		if (mailbox_move(&save_ctx, mail) < 0) {
 			e_error(importer->event,
 				"Couldn't move mail within mailbox: %s",
 				mailbox_get_last_internal_error(
 					box, &importer->mail_error));
+			seq_range_array_add(failed_uids, mail->uid);
 			ret = -1;
 		} else if (ret > 0) {
 			ret = 0;
@@ -2834,8 +2866,26 @@ reassign_uids_in_seq_range(struct dsync_mailbox_importer *importer,
 		ret = -1;
 	}
 
-	if (mailbox_transaction_commit(&trans) < 0) {
+	if (ret < 0) {
+		/* don't commit only some of the moves. with sdbox the moved
+		   mails could lose their files if the last save in the
+		   transaction failed. */
+		mailbox_transaction_rollback(&ext_trans);
+		mailbox_transaction_rollback(&trans);
+		return -1;
+	}
+	/* expunge the old mails only after the new ones are saved */
+	if (mailbox_transaction_commit(&ext_trans) < 0) {
 		e_error(importer->event, "UID reassign commit failed: %s",
+			mailbox_get_last_internal_error(box, &importer->mail_error));
+		mailbox_transaction_rollback(&trans);
+		ret = -1;
+	} else if (mailbox_transaction_commit(&trans) < 0) {
+		e_error(importer->event, "UID reassign expunge failed: %s",
+			mailbox_get_last_internal_error(box, &importer->mail_error));
+		ret = -1;
+	} else if (mailbox_sync(box, 0) < 0) {
+		e_error(importer->event, "UID reassign sync failed: %s",
 			mailbox_get_last_internal_error(box, &importer->mail_error));
 		ret = -1;
 	}
@@ -2845,6 +2895,40 @@ reassign_uids_in_seq_range(struct dsync_mailbox_importer *importer,
 			renumber_count, array_count(unwanted_uids));
 	}
 	return ret;
+}
+
+static int
+reassign_uids_in_seq_range(struct dsync_mailbox_importer *importer,
+			   const ARRAY_TYPE(seq_range) *unwanted_uids)
+{
+	ARRAY_TYPE(seq_range) uids, failed_uids;
+	int ret;
+
+	t_array_init(&uids, array_count(unwanted_uids));
+	array_append_array(&uids, unwanted_uids);
+	t_array_init(&failed_uids, 8);
+
+	ret = reassign_uids_try(importer, &uids, &failed_uids);
+	if (array_count(&failed_uids) == 0)
+		return ret;
+
+	/* Some of the mails couldn't be moved, e.g. because they were just
+	   expunged. None of the mails were moved then, so try again without
+	   the failed ones. Otherwise the next dsync could expunge the other
+	   mails as well. This ends, because each round has fewer UIDs. */
+	do {
+		if (mailbox_sync(importer->box, 0) < 0) {
+			e_error(importer->event, "UID reassign sync failed: %s",
+				mailbox_get_last_internal_error(
+					importer->box, &importer->mail_error));
+			break;
+		}
+		seq_range_array_remove_seq_range(&uids, &failed_uids);
+		array_clear(&failed_uids);
+		(void)reassign_uids_try(importer, &uids, &failed_uids);
+	} while (array_count(&failed_uids) > 0);
+	/* the failure is still returned, so that dsync is run again */
+	return -1;
 }
 
 static int
@@ -2903,6 +2987,16 @@ reassign_unwanted_uids(struct dsync_mailbox_importer *importer,
 	return ret < 0 ? -1 : 0;
 }
 
+static void
+dsync_mailbox_import_drop_unsaved_uids(struct dsync_mailbox_importer *importer)
+{
+	/* remove wanted_uids that weren't actually saved */
+	array_delete(&importer->wanted_uids,
+		     array_count(&importer->saved_uids),
+		     array_count(&importer->wanted_uids) -
+		     array_count(&importer->saved_uids));
+}
+
 static int
 dsync_mailbox_import_commit(struct dsync_mailbox_importer *importer, bool final)
 {
@@ -2921,11 +3015,7 @@ dsync_mailbox_import_commit(struct dsync_mailbox_importer *importer, bool final)
 		e_error(importer->event, "Save commit failed: %s",
 			mailbox_get_last_internal_error(
 				importer->box, &importer->mail_error));
-		/* removed wanted_uids that weren't actually saved */
-		array_delete(&importer->wanted_uids,
-			     array_count(&importer->saved_uids),
-			     array_count(&importer->wanted_uids) -
-			     array_count(&importer->saved_uids));
+		dsync_mailbox_import_drop_unsaved_uids(importer);
 		mailbox_transaction_rollback(&importer->trans);
 		ret = -1;
 	} else {
@@ -2958,15 +3048,33 @@ static int dsync_mailbox_import_finish(struct dsync_mailbox_importer *importer,
 				       const char **changes_during_sync_r)
 {
 	struct mailbox_update update;
+	bool synced = TRUE;
 	int ret;
 
-	ret = dsync_mailbox_import_commit(importer, TRUE);
+	if (importer->failed &&
+	    !dsync_mailbox_import_can_commit_partially(importer)) {
+		/* Committing now would cause the next dsync to expunge the
+		   mails that weren't saved. */
+		e_debug(importer->event,
+			"Import failed - rolling back %u uncommitted mails",
+			array_count(&importer->wanted_uids) -
+			array_count(&importer->saved_uids));
+		mail_free(&importer->mail);
+		mail_free(&importer->ext_mail);
+		mailbox_transaction_rollback(&importer->ext_trans);
+		mailbox_transaction_rollback(&importer->trans);
+		dsync_mailbox_import_drop_unsaved_uids(importer);
+		ret = -1;
+	} else {
+		ret = dsync_mailbox_import_commit(importer, TRUE);
+	}
 
 	/* sync mailbox to finish flag changes and expunges. */
 	if (mailbox_sync(importer->box, 0) < 0) {
 		e_error(importer->event, "Sync failed: %s",
 			mailbox_get_last_internal_error(
 				importer->box, &importer->mail_error));
+		synced = FALSE;
 		ret = -1;
 	}
 
@@ -2997,9 +3105,15 @@ static int dsync_mailbox_import_finish(struct dsync_mailbox_importer *importer,
 		}
 	}
 
-	if (ret == 0) {
+	if (ret == 0 || (synced && !importer->revert_local_changes)) {
 		/* give new UIDs to messages that got saved with unwanted UIDs.
-		   do it only if the whole transaction succeeded. */
+		   do it also after a failure, because some of the mails may
+		   have been committed already. if a mail that was added
+		   locally during the sync was left below them, the next dsync
+		   would expunge it. (that can still happen if the process is
+		   killed after an intermediate commit.) when reverting local
+		   changes the next dsync is supposed to expunge it, so then
+		   this isn't needed after a failure. */
 		if (reassign_unwanted_uids(importer, changes_during_sync_r) < 0)
 			ret = -1;
 	}
