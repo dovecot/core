@@ -251,6 +251,9 @@ cmd_urlfetch_url_callback(struct imap_urlauth_fetch_reply *reply,
 	if (reply->succeeded) {
 		/* URL fetch succeeded */
 		ret = cmd_urlfetch_url_success(cmd, reply);
+	} else if (reply->url == NULL) {
+		/* request was aborted */
+		ret = 1;
 	} else {
 		/* URL fetch failed */
 		string_t *response = t_str_new(128);
